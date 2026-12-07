@@ -1,0 +1,20 @@
+{
+  // noImplicitAny is off on purpose: the standalone ApiResponse type is
+  // intentionally `any` (the space's generated server types don't exist
+  // here), and the dead customer/driver code kept inside App.tsx relies on
+  // those types to infer callback params. The Vite build is the real gate;
+  // this typecheck is a smoke check for import and structural errors.
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "strict": true,
+    "target": "ES2022",
+    "types": ["vite/client"]
+  },
+  "include": ["src/**/*"]
+}
