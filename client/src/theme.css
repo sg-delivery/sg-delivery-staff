@@ -199,10 +199,49 @@
   --accent: #e6b93d;
   --accent-dark: #e6b93d;
   --green: #2fbd8f;
+  /* Sidebar + small-screen top bar chrome, and the Dashboard chart's
+     revenue line: tokenised so the white shell below can recolour
+     them together with the rest of the console. */
+  --side-bg: #0a1a2e;
+  --side-panel: #17304f;
+  --side-bar: #0f2138;
+  --side-text: #ffffff;
+  --side-dim: #9db4cc;
+  --side-border: #223d5c;
+  --chart-line: #7cc4ff;
   color-scheme: dark;
 }
 .admin-shell .bg-\[var\(--accent\)\] {
   color: #071426;
+}
+
+/* White admin background: the admin can switch the console between
+   the black navy scheme above and this white one with the Background
+   control at the foot of the sidebar; the choice is kept on the
+   device. The class is added alongside .admin-shell and re-pins the
+   same tokens to a white scheme — white page and cards, dark navy
+   text, light borders — so every admin section follows without
+   restyling. The gold accent is deepened so gold text and the gold
+   buttons stay readable on white. */
+.admin-shell--light {
+  background-color: #ffffff;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --surface-alt: #eef2f7;
+  --text: #16283c;
+  --dim: #54687e;
+  --border: #d7e0ea;
+  --accent: #a87c0a;
+  --accent-dark: #a87c0a;
+  --green: #178a68;
+  --side-bg: #ffffff;
+  --side-panel: #eef2f7;
+  --side-bar: #ffffff;
+  --side-text: #16283c;
+  --side-dim: #54687e;
+  --side-border: #d7e0ea;
+  --chart-line: #1f6fd6;
+  color-scheme: light;
 }
 
 /* Pickup distance sidebar on the driver Pickup tab: the panel slides

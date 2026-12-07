@@ -2077,6 +2077,27 @@ export function App() {
     }
   };
 
+  // Admin console background: the admin picks the black (navy) or the
+  // white console with the Background control at the foot of the admin
+  // sidebar. It is a display preference for this device only — kept in
+  // localStorage, never sent to the server — and defaults to the
+  // black console the admin already knows.
+  const [adminBackground, setAdminBackground] = useState<AdminBackground>(() => {
+    try {
+      return localStorage.getItem("admin-background") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+  const changeAdminBackground = (next: AdminBackground) => {
+    setAdminBackground(next);
+    try {
+      localStorage.setItem("admin-background", next);
+    } catch {
+      /* ignore */
+    }
+  };
+
   // Subagent session: the Subagent page has its own login (username +
   // password, like the admin login), separate from the driver login.
   // Logging in issues a session token from the server; the token is what
@@ -2671,11 +2692,13 @@ export function App() {
             // someone signs in and the signed-in shell renders instead.
             "signin-sky fixed inset-0 flex flex-col overflow-hidden overscroll-none [touch-action:none]"
           : adminOnScreen
-            ? "min-h-screen bg-[#071426]"
+            ? adminBackground === "light"
+              ? "min-h-screen bg-white"
+              : "min-h-screen bg-[#071426]"
             : "min-h-screen bg-[var(--bg)] pb-10"
       }
     >
-      <SafeAreaTopScrim backgroundColor={signInOnScreen ? "#87cefa" : adminOnScreen ? "#071426" : "var(--bg)"} />
+      <SafeAreaTopScrim backgroundColor={signInOnScreen ? "#87cefa" : adminOnScreen ? (adminBackground === "light" ? "#ffffff" : "#071426") : "var(--bg)"} />
 
       {/* Page header — the Customer pages carry their heading here.
           The Admin and Subagent pages carry their own orange headers
@@ -3460,6 +3483,8 @@ export function App() {
             onUsernameChange={(next) =>
               saveAdminSession({ username: next, token: adminSession.token })
             }
+            background={adminBackground}
+            onBackgroundChange={changeAdminBackground}
           />
         )}
 
@@ -3503,6 +3528,8 @@ export function App() {
             onUsernameChange={(next) =>
               saveAdminSession({ username: next, token: adminSession.token })
             }
+            background={adminBackground}
+            onBackgroundChange={changeAdminBackground}
           />
         )}
 
@@ -14381,7 +14408,7 @@ function AdminWeekChart({ days }: { days: AdminOverview["last7Days"] }) {
           <polyline
             points={linePoints}
             fill="none"
-            stroke="#7cc4ff"
+            style={{ stroke: "var(--chart-line)" }}
             strokeWidth="3"
             strokeLinejoin="round"
             strokeLinecap="round"
@@ -14390,7 +14417,7 @@ function AdminWeekChart({ days }: { days: AdminOverview["last7Days"] }) {
           {days.map((d, i) => {
             const x = ((i + 0.5) / 7) * W;
             const y = H - 10 - (d.revenueCents / maxRevenue) * (H - 44);
-            return <circle key={`${d.dayLabel}-${d.dateLabel}`} cx={x} cy={y} r="4" fill="#071426" stroke="#7cc4ff" strokeWidth="2.5" />;
+            return <circle key={`${d.dayLabel}-${d.dateLabel}`} cx={x} cy={y} r="4" style={{ fill: "var(--bg)", stroke: "var(--chart-line)" }} strokeWidth="2.5" />;
           })}
         </svg>
       </div>
@@ -14399,7 +14426,7 @@ function AdminWeekChart({ days }: { days: AdminOverview["last7Days"] }) {
           <div key={`${d.dayLabel}-${d.dateLabel}`} className="min-w-0 flex-1 text-center">
             <p className="font-display text-xs font-extrabold text-[var(--text)]">{d.dayLabel}</p>
             <p className="truncate text-[11px] text-[var(--dim)]">{d.dateLabel}</p>
-            <p className="truncate text-[11px] font-bold text-[#7cc4ff]">{sgd(d.revenueCents)}</p>
+            <p className="truncate text-[11px] font-bold text-[var(--chart-line)]">{sgd(d.revenueCents)}</p>
           </div>
         ))}
       </div>
@@ -14409,7 +14436,7 @@ function AdminWeekChart({ days }: { days: AdminOverview["last7Days"] }) {
           Orders per day
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span aria-hidden="true" className="inline-block h-0.5 w-4 bg-[#7cc4ff]" />
+          <span aria-hidden="true" className="inline-block h-0.5 w-4 bg-[var(--chart-line)]" />
           Revenue per day (cancelled excluded)
         </span>
       </figcaption>
@@ -14529,16 +14556,26 @@ function AdminMissionsPromos() {
   );
 }
 
+// The admin console's background choice: "dark" is the black navy
+// console, "light" is the white one (the .admin-shell--light tokens in
+// theme.css). The admin switches it from the sidebar's Background
+// control; App owns the state and keeps it on the device.
+type AdminBackground = "dark" | "light";
+
 function AdminPage({
   username,
   token,
   onSignOut,
   onUsernameChange,
+  background,
+  onBackgroundChange,
 }: {
   username: string;
   token: string;
   onSignOut: () => void;
   onUsernameChange: (username: string) => void;
+  background: AdminBackground;
+  onBackgroundChange: (next: AdminBackground) => void;
 }) {
   const [tab, setTab] = useState<AdminTab>("dashboard");
   // The sidebar is a slide-over drawer on small screens (opened from
@@ -14742,7 +14779,7 @@ function AdminPage({
   }
 
   return (
-    <div className="admin-shell flex min-h-screen">
+    <div className={`admin-shell flex min-h-screen${background === "light" ? " admin-shell--light" : ""}`}>
       {/* The sidebar: a fixed column from lg up; on smaller screens a
           slide-over drawer over a dimmed backdrop, opened from the
           hamburger in the content's top bar. The signed-in admin and
@@ -14757,7 +14794,7 @@ function AdminPage({
       )}
       <aside
         aria-label="Admin console"
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col bg-[#0a1a2e] transition-transform duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:self-start lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col border-r border-[var(--side-border)] bg-[var(--side-bg)] transition-transform duration-200 lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:self-start lg:translate-x-0 ${
           navOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -14769,13 +14806,13 @@ function AdminPage({
             <path d="M9 18h6" />
             <circle cx="17" cy="18" r="2" />
           </svg>
-          <span className="font-display text-lg font-extrabold tracking-tight text-white">SGDELIVERY</span>
+          <span className="font-display text-lg font-extrabold tracking-tight text-[var(--side-text)]">SGDELIVERY</span>
           <span className="rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-xs font-bold text-[#071426]">Admin</span>
           <button
             type="button"
             aria-label="Close admin menu"
             onClick={() => setNavOpen(false)}
-            className="ml-auto px-1 text-2xl leading-none text-[#9db4cc] lg:hidden"
+            className="ml-auto px-1 text-2xl leading-none text-[var(--side-dim)] lg:hidden"
           >
             ×
           </button>
@@ -14793,8 +14830,8 @@ function AdminPage({
                 onClick={() => goTab(item.key)}
                 className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 font-display text-sm font-bold disabled:opacity-60 ${
                   active
-                    ? "bg-[#17304f] text-white shadow-[inset_3px_0_0_#e6b93d]"
-                    : "text-[#9db4cc] hover:bg-[#17304f] hover:text-white"
+                    ? "bg-[var(--side-panel)] text-[var(--side-text)] shadow-[inset_3px_0_0_var(--accent)]"
+                    : "text-[var(--side-dim)] hover:bg-[var(--side-panel)] hover:text-[var(--side-text)]"
                 }`}
               >
                 {item.icon}
@@ -14811,14 +14848,45 @@ function AdminPage({
             );
           })}
         </nav>
-        <div className="border-t border-[#223d5c] px-5 py-4">
-          <p className="truncate text-sm font-semibold text-white">{username}</p>
-          <p className="text-xs text-[#9db4cc]">Signed in as admin</p>
+        <div className="border-t border-[var(--side-border)] px-5 py-4">
+          <p className="truncate text-sm font-semibold text-[var(--side-text)]">{username}</p>
+          <p className="text-xs text-[var(--side-dim)]">Signed in as admin</p>
+          {/* Background choice: black (the navy console) or white.
+              Applies to the whole admin console at once and is kept
+              on this device. */}
+          <p className="mt-4 text-xs font-semibold text-[var(--side-dim)]">Background</p>
+          <div className="mt-1.5 flex gap-1.5" role="group" aria-label="Admin background">
+            {(
+              [
+                ["dark", "Black", "#0a1a2e"],
+                ["light", "White", "#ffffff"],
+              ] as [AdminBackground, string, string][]
+            ).map(([value, label, swatch]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={background === value}
+                onClick={() => onBackgroundChange(value)}
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-3 py-1.5 font-display text-sm font-extrabold ${
+                  background === value
+                    ? "bg-[var(--accent)] text-[#071426]"
+                    : "bg-[var(--side-panel)] text-[var(--side-dim)]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 rounded-full border border-[var(--side-border)]"
+                  style={{ backgroundColor: swatch }}
+                />
+                {label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             onClick={handleSignOut}
             disabled={adminChatLocked}
-            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[#17304f] px-4 py-2 font-display text-sm font-extrabold text-white disabled:opacity-60"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-[var(--side-panel)] px-4 py-2 font-display text-sm font-extrabold text-[var(--side-text)] disabled:opacity-60"
           >
             <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
@@ -14834,13 +14902,13 @@ function AdminPage({
         {/* Small-screen top bar: the hamburger that opens the sidebar
             drawer, with the brand beside it. From lg up the sidebar is
             always visible and this bar is gone. */}
-        <div className="sticky top-0 z-30 flex items-center gap-2 border-b border-[#223d5c] bg-[#0f2138] px-4 py-3 lg:hidden">
+        <div className="sticky top-0 z-30 flex items-center gap-2 border-b border-[var(--side-border)] bg-[var(--side-bar)] px-4 py-3 lg:hidden">
           <button
             type="button"
             aria-label="Open admin menu"
             aria-expanded={navOpen}
             onClick={() => setNavOpen(true)}
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#17304f] text-white"
+            className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--side-panel)] text-[var(--side-text)]"
           >
             <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
               <path d="M4 7h16" />
@@ -14848,9 +14916,9 @@ function AdminPage({
               <path d="M4 17h16" />
             </svg>
           </button>
-          <span className="font-display text-base font-extrabold tracking-tight text-white">SGDELIVERY</span>
+          <span className="font-display text-base font-extrabold tracking-tight text-[var(--side-text)]">SGDELIVERY</span>
           <span className="rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-xs font-bold text-[#071426]">Admin</span>
-          <span className="ml-auto min-w-0 truncate text-xs text-[#9db4cc]">{username}</span>
+          <span className="ml-auto min-w-0 truncate text-xs text-[var(--side-dim)]">{username}</span>
         </div>
 
         <div className="mx-auto w-full max-w-6xl px-4 pt-5 pb-24 sm:px-6 lg:px-8 lg:pt-7">
