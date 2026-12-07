@@ -1,0 +1,218 @@
+@import url('https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&display=swap');
+@import "tailwindcss";
+
+/* Safe-area insets, read straight from the device (the tailwindcss-safe-area
+   plugin used to generate these from the same env() values). */
+:root {
+  --twsa-safe-area-inset-top: env(safe-area-inset-top, 0px);
+  --twsa-safe-area-inset-right: env(safe-area-inset-right, 0px);
+  --twsa-safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+  --twsa-safe-area-inset-left: env(safe-area-inset-left, 0px);
+}
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-display: "Archivo", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #fff9f5;
+  --surface: #ffffff;
+  --surface-alt: #fff1e8;
+  --text: #1a1a1a;
+  --dim: #5b6472;
+  --border: #f0ddd0;
+  --accent: #f85606;
+  --accent-dark: #d14400;
+  --green: #1d9e75;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #17110d;
+    --surface: #241b15;
+    --surface-alt: #2e2119;
+    --text: #f5ede7;
+    --dim: #b8a99c;
+    --border: #3d2c20;
+    --accent: #ff6a1f;
+    --accent-dark: #ff6a1f;
+    --green: #2fbd8f;
+  }
+}
+
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2.25rem;
+  }
+  body {
+    font-family: system-ui, sans-serif;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Numbered pins + selected row for the route map (hatch-maps control).
+   The map helper renders `.pin` markers and toggles `.map-selected`
+   on the matching place-list row. */
+.pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+}
+.pin--on {
+  background: var(--green);
+  transform: scale(1.2);
+}
+/* Live driver marker on the tracking map: green navigation-arrow pin,
+   gently pulsing so it reads as a live position. */
+.pin-driver {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: var(--green);
+  color: #ffffff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+}
+.pin-driver--on {
+  transform: scale(1.18);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pin-driver {
+    animation: pin-driver-pulse 2.2s ease-out infinite;
+  }
+  @keyframes pin-driver-pulse {
+    0% { box-shadow: 0 0 0 0 rgb(29 158 117 / 0.45); }
+    70% { box-shadow: 0 0 0 11px rgb(29 158 117 / 0); }
+    100% { box-shadow: 0 0 0 0 rgb(29 158 117 / 0); }
+  }
+}
+/* Fleet markers on the Admin live driver map: a round badge with the
+   driver's initials; the selected driver's badge turns green and grows,
+   matching the route map's selected-pin treatment. */
+.pin-fleet {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 5px;
+  border-radius: 9999px;
+  border: 2px solid #ffffff;
+  background: var(--accent);
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.35);
+  cursor: pointer;
+}
+.pin-fleet--on {
+  background: var(--green);
+  transform: scale(1.2);
+}
+
+.map-selected {
+  border-color: var(--green) !important;
+  background: var(--surface-alt);
+}
+
+/* Sign-in pages: a flat light sky blue background, clean and even
+   behind the tabs and the login form. The class recolours the --bg
+   token for everything inside the page — so the sticky tab bar and
+   the page header match the page instead of showing the usual
+   cream — and pins the light-theme tokens, so the headings, helper
+   text and white form cards read the same on the blue even when the
+   device is in dark mode. */
+.signin-sky {
+  background-color: #87cefa;
+  --bg: #87cefa;
+  --surface: #ffffff;
+  --surface-alt: #e8f6fe;
+  --text: #1a1a1a;
+  --dim: #3d5469;
+  --border: #aedcff;
+  --accent: #f85606;
+  --accent-dark: #d14400;
+  color-scheme: light;
+}
+
+/* Admin console shell: the Admin side of the Staff app sits on the
+   deep-navy / gold scheme — navy page, lighter navy surfaces, gold
+   accent — pinned for everything inside the shell, in light and dark
+   device modes alike, so the sidebar dashboard reads the same
+   everywhere. The class recolours the semantic tokens for its whole
+   subtree: every existing admin card, form and list follows without
+   restyling. Gold-filled controls (the old orange accent buttons)
+   take deep-navy text, which is the readable pairing for gold. */
+.admin-shell {
+  background-color: #071426;
+  --bg: #071426;
+  --surface: #0f2138;
+  --surface-alt: #17304f;
+  --text: #eef4fa;
+  --dim: #9db4cc;
+  --border: #223d5c;
+  --accent: #e6b93d;
+  --accent-dark: #e6b93d;
+  --green: #2fbd8f;
+  color-scheme: dark;
+}
+.admin-shell .bg-\[var\(--accent\)\] {
+  color: #071426;
+}
+
+/* Pickup distance sidebar on the driver Pickup tab: the panel slides
+   in from the left edge when it opens. */
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar-panel {
+    animation: sidebar-slide-in 0.22s ease-out;
+  }
+  @keyframes sidebar-slide-in {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(0); }
+  }
+}
