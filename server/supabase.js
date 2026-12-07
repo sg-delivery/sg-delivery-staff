@@ -1,0 +1,272 @@
+// SG Delivery Staff — Supabase client + settings, ported from the Staff
+// space (~/workspace/ts-spaces/sg-delivery-staff/server/src/supabase.ts).
+// The SupabaseClient is unchanged: it sends the Publishable key in both
+// the `apikey` and `Authorization: Bearer` headers, exactly as the live
+// Staff app does. Settings (Supabase key, HitPay key+salt, AI toggle)
+// that lived in the space's local drizzle store now live in the JSON
+// file store (./localstore); the env var SUPABASE_PUBLISHABLE_KEY takes
+// precedence over a saved key. Publishable key only — a Secret
+// (service_role) key is refused by isSupabasePublishableKey and any
+// stored one is deleted on sight.
+"use strict";
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var supabase_exports = {};
+__export(supabase_exports, {
+  NOT_CONNECTED_MESSAGE: () => NOT_CONNECTED_MESSAGE,
+  SUPABASE_URL: () => SUPABASE_URL,
+  SupabaseClient: () => SupabaseClient,
+  deleteAppSetting: () => deleteAppSetting,
+  getAppSetting: () => getAppSetting,
+  getStoredHitPayCredentials: () => getStoredHitPayCredentials,
+  getStoredSupabaseKey: () => getStoredSupabaseKey,
+  isSupabasePublishableKey: () => isSupabasePublishableKey,
+  removeHitPayCredentials: () => removeHitPayCredentials,
+  requireSupabase: () => requireSupabase,
+  setAppSetting: () => setAppSetting,
+  storeHitPayCredentials: () => storeHitPayCredentials,
+  storeSupabaseKey: () => storeSupabaseKey
+});
+module.exports = __toCommonJS(supabase_exports);
+var localstore = require("./localstore");
+const SUPABASE_URL = "https://odoayumfghogyxpruvzy.supabase.co";
+const SETTINGS_KEY = "supabase_publishable_key";
+const SECRET_SETTINGS_KEY = "supabase_secret_key";
+const NOT_CONNECTED_MESSAGE = "Supabase is not connected yet. The admin needs to paste the Supabase Publishable key into the setup screen first \u2014 until then the app has nowhere to save or load its data.";
+async function getStoredSupabaseKey(ctx) {
+  // Env override wins (deploy-time key), exactly like the other
+  // standalone apps; otherwise the key saved on the setup screen.
+  const envKey = (process.env.SUPABASE_PUBLISHABLE_KEY ?? "").trim();
+  if (envKey) return envKey;
+  localstore.deleteSetting(SECRET_SETTINGS_KEY);
+  const value = (localstore.getSetting(SETTINGS_KEY) ?? "").trim();
+  return value ? value : null;
+}
+async function storeSupabaseKey(ctx, key) {
+  localstore.setSetting(SETTINGS_KEY, key);
+}
+function isSupabasePublishableKey(key) {
+  const k = key.trim();
+  if (k.startsWith("sb_publishable_")) return true;
+  if (k.startsWith("sb_secret_")) return false;
+  const parts = k.split(".");
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(
+        Buffer.from(parts[1] ?? "", "base64url").toString("utf8")
+      );
+      return payload.role === "anon";
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+async function getAppSetting(ctx, key) {
+  const value = localstore.getSetting(key) ?? "";
+  return value ? value : null;
+}
+async function setAppSetting(ctx, key, value) {
+  localstore.setSetting(key, value);
+}
+async function deleteAppSetting(ctx, key) {
+  localstore.deleteSetting(key);
+}
+const HITPAY_API_KEY_SETTING = "hitpay_api_key";
+const HITPAY_SALT_SETTING = "hitpay_salt";
+async function getStoredHitPayCredentials(ctx) {
+  const apiKey = (await getAppSetting(ctx, HITPAY_API_KEY_SETTING))?.trim() ?? "";
+  const salt = (await getAppSetting(ctx, HITPAY_SALT_SETTING))?.trim() ?? "";
+  if (!apiKey || !salt) return null;
+  return { apiKey, salt };
+}
+async function storeHitPayCredentials(ctx, apiKey, salt) {
+  await setAppSetting(ctx, HITPAY_API_KEY_SETTING, apiKey);
+  await setAppSetting(ctx, HITPAY_SALT_SETTING, salt);
+}
+async function removeHitPayCredentials(ctx) {
+  await deleteAppSetting(ctx, HITPAY_API_KEY_SETTING);
+  await deleteAppSetting(ctx, HITPAY_SALT_SETTING);
+}
+class SupabaseClient {
+  key;
+  constructor(key) {
+    this.key = key;
+  }
+  async request(method, path, options = {}) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), options.timeoutMs ?? 15e3);
+    try {
+      const res = await fetch(`${SUPABASE_URL}${path}`, {
+        method,
+        headers: {
+          apikey: this.key,
+          Authorization: `Bearer ${this.key}`,
+          "Content-Type": "application/json",
+          ...options.prefer ? { Prefer: options.prefer } : {}
+        },
+        body: options.body !== void 0 ? JSON.stringify(options.body) : void 0,
+        signal: ctl.signal
+      });
+      const text = await res.text();
+      let data = null;
+      if (text) {
+        try {
+          data = JSON.parse(text);
+        } catch {
+          data = text;
+        }
+      }
+      return { status: res.status, data };
+    } catch {
+      throw new Error(
+        "Could not reach Supabase. Check the connection and try again in a moment."
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  static errorMessage(status, data) {
+    if (status === 401 || status === 403) {
+      return "Supabase refused the saved Publishable key. The admin can paste the current Publishable key on the setup screen.";
+    }
+    if (typeof data === "object" && data !== null) {
+      const rec = data;
+      if (typeof rec.message === "string" && rec.message) return `Supabase: ${rec.message}`;
+    }
+    return `Supabase answered with an error (HTTP ${status}). Please try again.`;
+  }
+  // GET rows from a table. `query` is a PostgREST query string without
+  // the leading "?" (filters, order, limit, select).
+  async select(table, query) {
+    const { status, data } = await this.request(
+      "GET",
+      `/rest/v1/${table}${query ? `?${query}` : ""}`
+    );
+    if (status < 200 || status >= 300) {
+      throw new Error(SupabaseClient.errorMessage(status, data));
+    }
+    return Array.isArray(data) ? data : [];
+  }
+  // INSERT one row and return it as stored (with its generated id and
+  // timestamps filled in by Supabase).
+  async insert(table, values) {
+    const { status, data } = await this.request("POST", `/rest/v1/${table}`, {
+      body: values,
+      prefer: "return=representation"
+    });
+    if (status < 200 || status >= 300) {
+      throw new Error(SupabaseClient.errorMessage(status, data));
+    }
+    const row = Array.isArray(data) ? data[0] : void 0;
+    if (!row) throw new Error("Supabase did not save that. Please try again.");
+    return row;
+  }
+  // PATCH rows matching a PostgREST filter string (e.g. "id=eq.5") and
+  // return the updated rows.
+  async update(table, filter, values) {
+    const { status, data } = await this.request("PATCH", `/rest/v1/${table}?${filter}`, {
+      body: values,
+      prefer: "return=representation"
+    });
+    if (status < 200 || status >= 300) {
+      throw new Error(SupabaseClient.errorMessage(status, data));
+    }
+    return Array.isArray(data) ? data : [];
+  }
+  // DELETE rows matching a PostgREST filter string.
+  async remove(table, filter) {
+    const { status, data } = await this.request("DELETE", `/rest/v1/${table}?${filter}`);
+    if (status < 200 || status >= 300) {
+      throw new Error(SupabaseClient.errorMessage(status, data));
+    }
+  }
+  // Uploads (or replaces) a photo in the proof-photos bucket. Only the
+  // returned path is stored on the order — the photo bytes live in
+  // Supabase Storage, never in the app's own store.
+  async uploadPhoto(path, bytes, contentType) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3e4);
+    let res;
+    try {
+      res = await fetch(`${SUPABASE_URL}/storage/v1/object/proof-photos/${path}`, {
+        method: "POST",
+        headers: {
+          apikey: this.key,
+          Authorization: `Bearer ${this.key}`,
+          "Content-Type": contentType,
+          "x-upsert": "true"
+        },
+        body: bytes,
+        signal: ctl.signal
+      });
+    } catch {
+      throw new Error("Could not reach Supabase to upload the photo. Please try again.");
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const text = await res.text().catch(() => "");
+      if (/row-level security/i.test(text)) {
+        throw new Error(
+          "Supabase refused the photo upload: the proof-photos bucket needs a storage policy that lets the app upload photos. The admin can add it in the Supabase SQL Editor (see the setup notes)."
+        );
+      }
+      throw new Error("The photo could not be uploaded to Supabase. Please try again.");
+    }
+  }
+  // The public URL a stored photo path is read back from.
+  photoUrl(path) {
+    return `${SUPABASE_URL}/storage/v1/object/public/proof-photos/${path}`;
+  }
+  // A one-shot connectivity probe used by the settings screens: true
+  // only when Supabase actually answers a read with this key.
+  async probe() {
+    try {
+      const { status } = await this.request(
+        "GET",
+        "/rest/v1/delivery_admins?select=id&limit=1",
+        { timeoutMs: 8e3 }
+      );
+      return status >= 200 && status < 300;
+    } catch {
+      return false;
+    }
+  }
+}
+async function requireSupabase(ctx) {
+  const key = await getStoredSupabaseKey(ctx);
+  if (!key) throw new Error(NOT_CONNECTED_MESSAGE);
+  return new SupabaseClient(key);
+}
+// Annotate the CommonJS export names for ESM import in node:
+0 && (module.exports = {
+  NOT_CONNECTED_MESSAGE,
+  SUPABASE_URL,
+  SupabaseClient,
+  deleteAppSetting,
+  getAppSetting,
+  getStoredHitPayCredentials,
+  getStoredSupabaseKey,
+  isSupabasePublishableKey,
+  removeHitPayCredentials,
+  requireSupabase,
+  setAppSetting,
+  storeHitPayCredentials,
+  storeSupabaseKey
+});

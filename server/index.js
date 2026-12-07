@@ -1,0 +1,91 @@
+// SG Delivery Staff — standalone server (Node 20 + Express).
+// Serves the API (POST /api/<actionName>) and the built client from
+// client/dist, same origin. Publishable Supabase key only (env var
+// SUPABASE_PUBLISHABLE_KEY takes precedence over the key saved on the
+// setup screen); never a Secret key. Actions are the ported Staff space
+// actions (server/actions.js): each has a zod `request` schema and a
+// `handler(ctx, args)`; the dispatcher validates the request body and
+// returns { ok: true, ...data } or { ok: false, error }.
+const express = require("express");
+const path = require("path");
+const fs = require("fs");
+const { Actions } = require("./actions");
+const { getStoredSupabaseKey, SupabaseClient } = require("./supabase");
+const localstore = require("./localstore");
+const { completeInference } = require("./inference");
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// 20mb: driver/customer photos are sent as base64 in chat and proof photos.
+app.use(express.json({ limit: "20mb" }));
+
+app.get("/api/health", (req, res) => res.json({ ok: true, service: "sg-delivery-staff" }));
+
+app.post("/api/:action", async (req, res) => {
+  const def = Actions[req.params.action];
+  if (!def) {
+    return res.status(400).json({ ok: false, error: `Unknown action: ${req.params.action}` });
+  }
+  // The ctx the ported actions expect. invalidateQueries is a no-op here
+  // (it only told the space client to refetch; the standalone client
+  // refetches through its own mutation cache instead). db is a stub that
+  // throws — the ported actions no longer touch it (see ./localstore);
+  // the stub only exists so a missed call site fails loudly, not silently.
+  const ctx = {
+    db: () => {
+      throw new Error("ctx.db is not available in the standalone server — local data lives in ./localstore");
+    },
+    inference: { complete: (prompt, opts) => completeInference(prompt, opts) },
+    invalidateQueries: () => {},
+  };
+  try {
+    const args = def.request ? def.request.parse(req.body ?? {}) : req.body || {};
+    const data = await def.handler(ctx, args);
+    res.json({ ok: true, ...(data || {}) });
+  } catch (e) {
+    const status = e.status && Number.isInteger(e.status) ? e.status : 400;
+    const message =
+      e.name === "ZodError" ? e.issues?.[0]?.message || e.message : e.message || "Something went wrong. Please try again.";
+    console.error(`[api:${req.params.action}]`, message);
+    res.status(status).json({ ok: false, error: message });
+  }
+});
+
+// Serve the built client (built into client/dist).
+const DIST = path.join(__dirname, "..", "client", "dist");
+if (fs.existsSync(path.join(DIST, "index.html"))) {
+  app.use(express.static(DIST));
+  app.use((req, res) => {
+    if (req.path.startsWith("/api/")) return res.status(404).json({ ok: false, error: "Not found." });
+    res.sendFile(path.join(DIST, "index.html"));
+  });
+} else {
+  app.get("/", (req, res) =>
+    res.send(
+      "SG Delivery Staff API is running. The client has not been built yet — run <code>npm run build</code> in <code>client/</code> to produce <code>client/dist</code>."
+    )
+  );
+}
+
+app.listen(PORT, async () => {
+  console.log(`[server] listening on port ${PORT}`);
+  const fromEnv = !!(process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+  const key = await getStoredSupabaseKey(null);
+  if (!key) {
+    console.log("[server] no Supabase key yet — open the setup screen to paste the Publishable key.");
+  } else {
+    try {
+      const connected = await new SupabaseClient(key).probe();
+      console.log(
+        `[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${key.slice(-4)}), connected: ${connected}`
+      );
+    } catch (e) {
+      console.log(`[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${key.slice(-4)}), probe failed: ${e.message}`);
+    }
+  }
+  if (localstore.getSetting("hitpay_api_key")) console.log("[server] HitPay credentials saved.");
+  if (!process.env.LLM_API_KEY) {
+    console.log("[server] no LLM_API_KEY set — Message Admin AI auto-reply is off; chats will be flagged for the admin.");
+  }
+});
