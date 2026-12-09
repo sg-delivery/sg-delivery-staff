@@ -232,6 +232,39 @@ function fareBreakdown(row, stopsCount) {
   );
   return { baseFeeCents, distanceFeeCents, stopsFeeCents, addonsFeeCents, speedFeeCents, totalCents };
 }
+// One ERP gantry crossing recorded on an order. ERP is a pass-through
+// charge on top of the fare: the customer pays it, the driver keeps
+// 100% of it, and it is never part of the fare split (driver 85% /
+// subagent 5% / admin 10% applies to the fare only).
+const erpChargeSchema = import_space_sdk.z.object({
+  gantryId: import_space_sdk.z.string(),
+  gantryName: import_space_sdk.z.string(),
+  rateGroup: import_space_sdk.z.string(),
+  crossedAt: import_space_sdk.z.string(),
+  amountCents: import_space_sdk.z.number(),
+  source: import_space_sdk.z.string()
+});
+// The stored erp_charges jsonb list, read tolerantly: anything that is
+// not a list of charge-shaped objects reads as no charges, so an order
+// recorded before the ERP columns existed (or with a partial row)
+// never breaks the order views.
+function parseErpCharges(raw) {
+  if (!Array.isArray(raw)) return [];
+  const charges = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const r = entry;
+    charges.push({
+      gantryId: typeof r.gantry_id === "string" ? r.gantry_id : "",
+      gantryName: typeof r.gantry_name === "string" ? r.gantry_name : "",
+      rateGroup: typeof r.rate_group === "string" ? r.rate_group : "",
+      crossedAt: typeof r.crossed_at === "string" ? r.crossed_at : "",
+      amountCents: typeof r.amount_cents === "number" ? Math.round(r.amount_cents) : 0,
+      source: typeof r.source === "string" ? r.source : ""
+    });
+  }
+  return charges;
+}
 const orderSchema = import_space_sdk.z.object({
   id: import_space_sdk.z.number(),
   pickupAddress: import_space_sdk.z.string(),
@@ -254,6 +287,12 @@ const orderSchema = import_space_sdk.z.object({
   speed: import_space_sdk.z.string(),
   speedFeeCents: import_space_sdk.z.number(),
   totalCents: import_space_sdk.z.number(),
+  // ERP pass-through: the gantry crossings recorded after pickup and
+  // their total in cents, on top of totalCents (the fare). Both read
+  // as empty / 0 until the ERP columns exist and a crossing is
+  // recorded.
+  erpCharges: import_space_sdk.z.array(erpChargeSchema),
+  erpTotalCents: import_space_sdk.z.number(),
   itemType: import_space_sdk.z.string(),
   itemWeight: import_space_sdk.z.string(),
   notes: import_space_sdk.z.string(),
@@ -291,6 +330,13 @@ const orderSchema = import_space_sdk.z.object({
 function toOrder(sb, row, numericId, location) {
   const stops = parseStops(row.stops);
   const fees = fareBreakdown(row, stops.length);
+  const erpCharges = parseErpCharges(row.erp_charges);
+  // The stored total wins when present; otherwise the total is the sum
+  // of the listed crossings, so the two can never disagree on screen.
+  const erpTotalCents =
+    typeof row.erp_total_cents === "number"
+      ? row.erp_total_cents
+      : erpCharges.reduce((sum, c) => sum + c.amountCents, 0);
   const scheduledAt = row.scheduled_at ?? row.pickup_at ?? null;
   const payment = (row.payment_method ?? "cash").toLowerCase();
   return {
@@ -317,6 +363,8 @@ function toOrder(sb, row, numericId, location) {
     speed: row.delivery_speed ?? "regular",
     speedFeeCents: fees.speedFeeCents,
     totalCents: fees.totalCents,
+    erpCharges,
+    erpTotalCents,
     // Item details have no columns in Supabase; bookings store the same
     // defaults the form has used since the section was removed.
     itemType: "Parcel",
@@ -4525,7 +4573,7 @@ const Actions = {
     }
   }),
   getAdminOverview: (0, import_space_sdk.defineAction)({
-    description: "Everything the Admin page shows, computed live from the app's real orders and driver accounts in Supabase: today's order count (Singapore time), platform earnings and driver payouts pending from completed orders (platform keeps 15% + S$0.50 per completed order; a subagent's driver earns the subagent 5% of the fare out of that share, so the platform keeps 10% + S$0.50), drivers on duty and which subagent each driver belongs to, the subagent list with their 5% earnings, plus the full order list, customer list (from the orders' sender details), per-driver payout requests (bank account masked to its last 4 digits, what's already been paid out netted off, ready for the admin's Approve payout on the Admin page), driver wallet withdrawal requests awaiting an approve / reject decision, per-order earnings with the three-way split, each driver's full profile record (bank account number excluded) for the admin's profile editor, the drivers' profile-change requests (pending first), the driver profile history \u2014 every applied profile change with the previous values kept \u2014 each driver's suspension state (suspended, reason, since when; all clear when the suspension columns have not been added to the database yet), and the suspension history of suspend / reinstate events. It also returns the Dashboard's last-7-days orders-and-revenue aggregate, today's revenue (cancelled excluded), the count of orders still waiting for a driver, and the all-time delivered / cancelled totals behind the completion rate \u2014 each from its own dedicated read, so the order list's 200-row cap cannot under-count them. Requires a live admin session token issued by loginAdmin / setupAdmin; anonymous calls are refused.",
+    description: "Everything the Admin page shows, computed live from the app's real orders and driver accounts in Supabase: today's order count (Singapore time), platform earnings and driver payouts pending from completed orders (platform keeps 15% + S$0.50 per completed order; a subagent's driver earns the subagent 5% of the fare out of that share, so the platform keeps 10% + S$0.50), drivers on duty and which subagent each driver belongs to, the subagent list with their 5% earnings, plus the full order list, customer list (from the orders' sender details), per-driver payout requests (bank account masked to its last 4 digits, what's already been paid out netted off, ready for the admin's Approve payout on the Admin page), driver wallet withdrawal requests awaiting an approve / reject decision, per-order earnings with the three-way split, each driver's full profile record (bank account number excluded) for the admin's profile editor, the drivers' profile-change requests (pending first), the driver profile history \u2014 every applied profile change with the previous values kept \u2014 each driver's suspension state (suspended, reason, since when; all clear when the suspension columns have not been added to the database yet), and the suspension history of suspend / reinstate events. It also returns the Dashboard's last-7-days orders-and-revenue aggregate, today's revenue (cancelled excluded), the count of orders still waiting for a driver, and the all-time delivered / cancelled totals behind the completion rate \u2014 each from its own dedicated read, so the order list's 200-row cap cannot under-count them. Each order also carries its ERP pass-through charges \u2014 the gantry crossings recorded from the driver's GPS after pickup, with gantry name, crossing time and amount, plus their total in cents \u2014 which sit on top of the fare, go 100% to the driver and are never part of the fare split; both read empty until the ERP columns are added to delivery_orders and a crossing is recorded. Requires a live admin session token issued by loginAdmin / setupAdmin; anonymous calls are refused.",
     request: import_space_sdk.z.object({ token: import_space_sdk.z.string().min(1).max(200) }),
     response: adminOverviewResponse,
     async handler(ctx, args) {

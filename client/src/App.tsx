@@ -11727,6 +11727,62 @@ function OrderPhotosFigures({
 // A "Show item photos" toggle for an order card on the Orders tab:
 // opening it shows the order's pickup and delivery photos, so admin
 // can check what item was sent when there is a case to investigate.
+// The ERP pass-through block on an admin order card: every gantry the
+// driver crossed after pickup (gantry name, crossing time, amount),
+// the ERP total, and how it is collected. ERP sits on top of the fare
+// and goes 100% to the driver — it is never part of the fare split
+// (driver 85% / subagent 5% / admin 10% applies to the fare only).
+// Renders nothing when the order has no ERP charges, which includes
+// every order from before the ERP columns were added to the database.
+function OrderErpCharges({ order }: { order: AdminOrder }) {
+  if (order.erpTotalCents <= 0 && order.erpCharges.length === 0) return null;
+  return (
+    <div className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="font-display text-sm font-extrabold text-[var(--text)]">
+          <span className="mr-2 rounded bg-[var(--accent)] px-1.5 py-0.5 text-xs font-extrabold text-[var(--on-accent)]">
+            ERP
+          </span>
+          ERP charges
+        </p>
+        <p className="font-display text-sm font-extrabold text-[var(--text)]">
+          {money(order.erpTotalCents)}
+        </p>
+      </div>
+      {order.erpCharges.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {order.erpCharges.map((c, i) => (
+            <li key={`${c.gantryId}-${c.crossedAt}-${i}`} className="flex items-baseline justify-between gap-2 text-sm">
+              <span className="min-w-0 text-[var(--text)]">
+                {c.gantryName || c.gantryId || "ERP gantry"}
+                {c.crossedAt && (
+                  <span className="text-[var(--dim)]"> · {fmtAdminDate(c.crossedAt)}</span>
+                )}
+              </span>
+              <span className="shrink-0 font-semibold text-[var(--text)]">{money(c.amountCents)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-2 text-xs text-[var(--dim)]">
+        Pass-through on top of the fare — 100% to the driver, not part of the fare split.
+      </p>
+      {order.paymentMethod === "Cash" && (
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          Collected in cash on delivery: fare {money(order.totalCents)} + ERP{" "}
+          {money(order.erpTotalCents)} = {money(order.totalCents + order.erpTotalCents)}.
+        </p>
+      )}
+      {order.paymentMethod === "Card" && (
+        <p className="mt-1 text-xs text-[var(--dim)]">
+          Fare already charged by card at booking. ERP {money(order.erpTotalCents)} is an
+          additional amount due in cash on delivery.
+        </p>
+      )}
+    </div>
+  );
+}
+
 function OrderItemPhotos({
   orderId,
   pickupPhotoUrl,
@@ -15085,7 +15141,12 @@ function AdminPage({
                   </div>
                   <div className="mt-2.5 flex items-baseline justify-between gap-2">
                     <p className="font-display text-base font-extrabold text-[var(--text)]">{orderNo(o.id)}</p>
-                    <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents))}</p>
+                    <div className="text-right">
+                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents + o.erpTotalCents))}</p>
+                      {o.erpTotalCents > 0 && o.status !== "cancelled" && (
+                        <p className="text-xs text-[var(--dim)]">incl. ERP {money(o.erpTotalCents)}</p>
+                      )}
+                    </div>
                   </div>
                   <p className="mt-1 text-sm text-[var(--dim)]">
                     {shortArea(o.pickupAddress)} → {shortArea(o.dropoffAddress)}
@@ -15136,8 +15197,16 @@ function AdminPage({
                         ? `Driver: ${o.driverName}${o.driverPlate ? ` · ${o.driverPlate}` : ""}`
                         : "No driver yet"}
                     </p>
-                    <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents))}</p>
+                    <div className="text-right">
+                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents + o.erpTotalCents))}</p>
+                      {o.erpTotalCents > 0 && o.status !== "cancelled" && (
+                        <p className="text-xs text-[var(--dim)]">
+                          Fare {money(o.totalCents)} + ERP {money(o.erpTotalCents)}
+                        </p>
+                      )}
+                    </div>
                   </div>
+                  <OrderErpCharges order={o} />
                   <OrderItemPhotos orderId={o.id} pickupPhotoUrl={o.pickupPhotoUrl} deliveryPhotoUrl={o.deliveryPhotoUrl} />
                   {o.status !== "delivered" && o.status !== "cancelled" && (
                     <AdminOrderActions token={token} order={o} drivers={data.drivers} />

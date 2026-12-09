@@ -41,6 +41,7 @@
   --dim: #5b6472;
   --border: #f0ddd0;
   --accent: #f85606;
+  --on-accent: #ffffff;
   --accent-dark: #d14400;
   --green: #1d9e75;
   --radius: 12px;
@@ -60,6 +61,7 @@
     --dim: #b8a99c;
     --border: #3d2c20;
     --accent: #ff6a1f;
+    --on-accent: #ffffff;
     --accent-dark: #ff6a1f;
     --green: #2fbd8f;
   }
@@ -197,6 +199,7 @@
   --dim: #9db4cc;
   --border: #223d5c;
   --accent: #e6b93d;
+  --on-accent: #071426;
   --accent-dark: #e6b93d;
   --green: #2fbd8f;
   /* Sidebar + small-screen top bar chrome, and the Dashboard chart's
@@ -232,6 +235,7 @@
   --dim: #54687e;
   --border: #d7e0ea;
   --accent: #a87c0a;
+  --on-accent: #071426;
   --accent-dark: #a87c0a;
   --green: #178a68;
   --side-bg: #ffffff;
