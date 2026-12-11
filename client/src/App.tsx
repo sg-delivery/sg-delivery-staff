@@ -14594,20 +14594,163 @@ function AdminVehiclesPricing() {
   );
 }
 
-// Missions & Promos: there is no missions or promos system in the app
-// yet, so the page says exactly that instead of inventing one.
-function AdminMissionsPromos() {
+// Missions & Promos: the weekly driver promotion. Two periods every week
+// (Asia/Singapore) — weekday Mon–Fri and weekend Sat–Sun — each with its
+// own completed-order tiers, highest tier only, gated on acceptance rate
+// at least 90% and 0 no-shows in the period. Earned bonuses are credited
+// to the driver's wallet after the period ends (the driver app credits
+// them; opening this page is the backstop). Data comes from the
+// getAdminPromotions action: the current period and the last finished one.
+type PromoTier = { orders: number; bonusCents: number };
+type PromoRow = {
+  driverName: string;
+  driverPhone: string;
+  completed: number;
+  offers: number;
+  acceptedOffers: number;
+  acceptanceRate: number;
+  noShows: number;
+  bonusCents: number;
+  credited: boolean;
+};
+type PromoPeriod = {
+  periodType: "weekday" | "weekend";
+  periodStart: string;
+  label: string;
+  state: string;
+  tiers: PromoTier[];
+  rows: PromoRow[];
+};
+
+function PromoPeriodTable({ title, period }: { title: string; period: PromoPeriod }) {
+  return (
+    <div className="mt-6">
+      <h3 className="font-display text-lg font-extrabold text-[var(--text)]">{title}</h3>
+      <p className="mt-0.5 text-sm text-[var(--dim)]">{period.label}</p>
+      {period.rows.length === 0 ? (
+        <p className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--dim)]">
+          No driver activity in this period yet.
+        </p>
+      ) : (
+        <div className="mt-3 overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border)] bg-[var(--surface-alt)] text-[var(--dim)]">
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">Driver</th>
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">Completed</th>
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">Acceptance</th>
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">No-shows</th>
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">Bonus</th>
+                <th scope="col" className="px-4 py-3 font-display font-extrabold">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {period.rows.map((row) => (
+                <tr key={row.driverPhone} className="border-b border-[var(--border)] last:border-b-0">
+                  <th scope="row" className="px-4 py-3 font-display font-extrabold text-[var(--text)]">
+                    {row.driverName || row.driverPhone}
+                    {row.driverName && (
+                      <span className="block text-xs font-medium text-[var(--dim)]">{row.driverPhone}</span>
+                    )}
+                  </th>
+                  <td className="px-4 py-3 text-[var(--text)]">{row.completed}</td>
+                  <td className="px-4 py-3 text-[var(--text)]">
+                    {Math.round(row.acceptanceRate * 100)}%
+                    <span className="block text-xs text-[var(--dim)]">
+                      {row.offers > 0 ? `${row.acceptedOffers} of ${row.offers} offers` : "no offers"}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-[var(--text)]">{row.noShows}</td>
+                  <td className="px-4 py-3 font-display font-extrabold text-[var(--text)]">
+                    {row.bonusCents > 0 ? sgd(row.bonusCents) : "—"}
+                  </td>
+                  <td className="px-4 py-3 text-[var(--text)]">
+                    {row.credited ? "Credited" : row.bonusCents > 0 ? "Pending" : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AdminMissionsPromos({ token }: { token: string }) {
+  const promos = useQuery({
+    queryKey: ["admin-promotions"],
+    queryFn: () => api.getAdminPromotions({ token }),
+    refetchInterval: 30_000,
+  });
+  const data = promos.data;
+  // Scheme summary falls back to the scheme as launched while loading (or
+  // if the fetch fails), so the page always states the tiers and gates.
+  const tiers: { weekday: PromoTier[]; weekend: PromoTier[] } = data?.tiers ?? {
+    weekday: [
+      { orders: 10, bonusCents: 500 },
+      { orders: 17, bonusCents: 1200 },
+      { orders: 23, bonusCents: 2500 },
+    ],
+    weekend: [
+      { orders: 13, bonusCents: 1300 },
+      { orders: 21, bonusCents: 2600 },
+      { orders: 32, bonusCents: 4900 },
+    ],
+  };
+  const minAcceptance = Math.round((data?.minAcceptanceRate ?? 0.9) * 100);
+  const schemeCards: { name: string; when: string; tiers: PromoTier[] }[] = [
+    { name: "Weekday promotion", when: "Monday to Friday", tiers: tiers.weekday },
+    { name: "Weekend promotion", when: "Saturday to Sunday", tiers: tiers.weekend },
+  ];
   return (
     <div>
       <h2 className="font-display text-2xl font-extrabold text-[var(--text)]">Missions &amp; Promos</h2>
-      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-6 text-center">
-        <p className="font-display text-lg font-extrabold text-[var(--text)]">No missions or promos running yet.</p>
-        <p className="mx-auto mt-2 max-w-md text-sm text-[var(--dim)]">
-          There is no missions or promos system in the app yet — running one needs that system
-          built first (promo codes, discounts and driver missions the apps can apply). Ask
-          Muse if you want it built.
-        </p>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        The weekly driver promotion. Complete enough orders in a period to earn a bonus,
+        credited to the driver&rsquo;s wallet after the period ends. Highest tier only.
+      </p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        {schemeCards.map((card) => (
+          <div key={card.name} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="font-display text-base font-extrabold text-[var(--text)]">{card.name}</p>
+            <p className="mt-0.5 text-sm text-[var(--dim)]">{card.when}</p>
+            <ul className="mt-3 space-y-1.5">
+              {card.tiers.map((tier) => (
+                <li key={tier.orders} className="flex items-baseline justify-between gap-3 text-sm">
+                  <span className="text-[var(--dim)]">{tier.orders} completed orders</span>
+                  <span className="font-display font-extrabold text-[var(--accent-dark)]">{sgd(tier.bonusCents)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
+      <p className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--dim)]">
+        Conditions, both periods: acceptance rate at least {minAcceptance}% and 0 no-shows
+        in the period. Miss either condition and no bonus is paid for that period.
+      </p>
+      {promos.isPending && <p className="mt-4 text-sm text-[var(--dim)]">Loading promotions…</p>}
+      {promos.isError && (
+        <div className="mt-4">
+          <p role="alert" className="rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">
+            {promos.error instanceof Error ? promos.error.message : "The promotions could not be loaded."}
+          </p>
+          <button
+            type="button"
+            onClick={() => void promos.refetch()}
+            className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-extrabold text-white"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+      {!promos.isPending && !promos.isError && data && (
+        <>
+          <PromoPeriodTable title="Current period" period={data.current} />
+          <PromoPeriodTable title="Last finished period" period={data.last} />
+        </>
+      )}
     </div>
   );
 }
@@ -15709,7 +15852,7 @@ function AdminPage({
 
       {tab === "vehicles" && <AdminVehiclesPricing />}
 
-      {tab === "missions" && <AdminMissionsPromos />}
+      {tab === "missions" && <AdminMissionsPromos token={token} />}
 
       {tab === "settings" && (
         <AdminSupabaseSettings token={token} username={username} onUsernameChange={onUsernameChange} />
