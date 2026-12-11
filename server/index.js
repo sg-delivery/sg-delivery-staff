@@ -10,6 +10,9 @@ const express = require("express");
 const path = require("path");
 const fs = require("fs");
 const { Actions } = require("./actions");
+// Standalone-only additions live outside the ported bundle: the driver
+// promotion action (Missions & Promos) is merged into Actions here.
+Actions.getAdminPromotions = require("./promotion").getAdminPromotions;
 const { getStoredSupabaseKey, SupabaseClient } = require("./supabase");
 const localstore = require("./localstore");
 const { completeInference } = require("./inference");
