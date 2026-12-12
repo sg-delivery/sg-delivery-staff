@@ -5,10 +5,8 @@
 // One weekly scheme, two period types (Asia/Singapore):
 //   weekend Sat 00:00 – Sun 23:59:59, tiers 13→S$13, 21→S$26, 32→S$49
 //   weekday Mon 00:00 – Fri 23:59:59, tiers 10→S$5, 17→S$12, 23→S$25
-// Highest tier only, gated on completed orders AND 0 no-shows in the
-// period. Acceptance rate is computed and shown for information only —
-// it never gates the bonus (jobs are broadcast, so jobs taken by other
-// drivers must not count against a driver). The driver app credits the
+// Highest tier only, gated on completed orders AND an acceptance rate
+// of 90% or above AND 0 no-shows in the period. The driver app credits the
 // bonus to the wallet after each period; this handler also lazily credits the last finished period when the admin
 // opens Missions & Promos (same rules, insert ignore-duplicates, so the two
 // paths can never double-credit). First periods: weekend from Sat
@@ -19,8 +17,7 @@
 //   no-show    = status 'cancelled', driver_phone set, cancelled_by 'driver',
 //                updated_at in window (there is no cancelled_at)
 //   acceptance = accepted offers / offers with offered_at in window
-//                (delivery_job_offers); 0 offers or missing table → 100%;
-//                information only, never a bonus gate
+//                (delivery_job_offers); 0 offers or missing table → 100%
 // Naive timestamps are UTC — append Z when parsing. The promotion tables
 // (delivery_job_offers, delivery_promotion_bonuses) may not exist yet, so
 // every read/write against them is guarded and degrades gracefully.
@@ -43,6 +40,9 @@ const PROMO_TIERS = {
     { orders: 23, bonusCents: 2500 },
   ],
 };
+// Minimum acceptance rate required to earn a bonus, as a 0–1 fraction
+// (acceptanceRate values in this file are fractions, not percent).
+const MIN_ACCEPTANCE_RATE = 0.9;
 const SGT_OFFSET_MS = 8 * 60 * 60 * 1000; // Asia/Singapore is UTC+8, no DST
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -68,10 +68,11 @@ function promoStartFor(periodType) {
 }
 
 // Earned bonus in cents for one driver in one period: highest tier reached,
-// but 0 with any no-show or when the period predates the scheme. Acceptance
-// rate is information only and never gates the bonus.
-function bonusCentsFor({ periodType, periodStart, completed, noShows }) {
+// but 0 when the acceptance rate is below 90%, with any no-show, or when
+// the period predates the scheme. `acceptanceRate` is a 0–1 fraction.
+function bonusCentsFor({ periodType, periodStart, completed, noShows, acceptanceRate: rate = 1 }) {
   if (periodStart < promoStartFor(periodType)) return 0;
+  if (rate < MIN_ACCEPTANCE_RATE) return 0;
   if (noShows > 0) return 0;
   let bonus = 0;
   for (const tier of PROMO_TIERS[periodType]) {
@@ -216,6 +217,7 @@ function buildRows(period, driversByPhone, statsByPhone, bonusesByPhone) {
       periodStart: period.periodStart,
       completed: stats.completed,
       noShows: stats.noShows,
+      acceptanceRate: rate,
     });
     rows.push({
       driverName: driver.full_name ?? "",
@@ -338,6 +340,7 @@ async function getAdminPromotions(ctx, args) {
   });
 
   return {
+    minAcceptanceRate: MIN_ACCEPTANCE_RATE,
     tiers: PROMO_TIERS,
     current: periodPayload(current, "in_progress", currentRows),
     last: periodPayload(last, "finished", lastRows),
@@ -345,6 +348,7 @@ async function getAdminPromotions(ctx, args) {
 }
 
 module.exports = {
+  MIN_ACCEPTANCE_RATE,
   PROMO_START_WEEKEND,
   PROMO_START_WEEKDAY,
   PROMO_TIERS,
