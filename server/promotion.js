@@ -5,9 +5,11 @@
 // One weekly scheme, two period types (Asia/Singapore):
 //   weekend Sat 00:00 – Sun 23:59:59, tiers 13→S$13, 21→S$26, 32→S$49
 //   weekday Mon 00:00 – Fri 23:59:59, tiers 10→S$5, 17→S$12, 23→S$25
-// Highest tier only, gated on acceptance rate ≥ 90% AND 0 no-shows in the
-// period. The driver app credits the bonus to the wallet after each period;
-// this handler also lazily credits the last finished period when the admin
+// Highest tier only, gated on completed orders AND 0 no-shows in the
+// period. Acceptance rate is computed and shown for information only —
+// it never gates the bonus (jobs are broadcast, so jobs taken by other
+// drivers must not count against a driver). The driver app credits the
+// bonus to the wallet after each period; this handler also lazily credits the last finished period when the admin
 // opens Missions & Promos (same rules, insert ignore-duplicates, so the two
 // paths can never double-credit). First periods: weekend from Sat
 // 2026-12-12, weekday from Mon 2026-12-14 — never credit earlier.
@@ -17,7 +19,8 @@
 //   no-show    = status 'cancelled', driver_phone set, cancelled_by 'driver',
 //                updated_at in window (there is no cancelled_at)
 //   acceptance = accepted offers / offers with offered_at in window
-//                (delivery_job_offers); 0 offers or missing table → 100%
+//                (delivery_job_offers); 0 offers or missing table → 100%;
+//                information only, never a bonus gate
 // Naive timestamps are UTC — append Z when parsing. The promotion tables
 // (delivery_job_offers, delivery_promotion_bonuses) may not exist yet, so
 // every read/write against them is guarded and degrades gracefully.
@@ -28,7 +31,6 @@ const { SupabaseClient, getStoredSupabaseKey, NOT_CONNECTED_MESSAGE } = require(
 
 const PROMO_START_WEEKEND = "2026-12-12"; // first Saturday
 const PROMO_START_WEEKDAY = "2026-12-14"; // first Monday
-const MIN_ACCEPTANCE_RATE = 0.9;
 const PROMO_TIERS = {
   weekend: [
     { orders: 13, bonusCents: 1300 },
@@ -66,11 +68,11 @@ function promoStartFor(periodType) {
 }
 
 // Earned bonus in cents for one driver in one period: highest tier reached,
-// but 0 when a gate fails or the period predates the scheme.
-function bonusCentsFor({ periodType, periodStart, completed, acceptanceRate: rate, noShows }) {
+// but 0 with any no-show or when the period predates the scheme. Acceptance
+// rate is information only and never gates the bonus.
+function bonusCentsFor({ periodType, periodStart, completed, noShows }) {
   if (periodStart < promoStartFor(periodType)) return 0;
   if (noShows > 0) return 0;
-  if (rate + 1e-9 < MIN_ACCEPTANCE_RATE) return 0;
   let bonus = 0;
   for (const tier of PROMO_TIERS[periodType]) {
     if (completed >= tier.orders) bonus = tier.bonusCents;
@@ -213,7 +215,6 @@ function buildRows(period, driversByPhone, statsByPhone, bonusesByPhone) {
       periodType: period.periodType,
       periodStart: period.periodStart,
       completed: stats.completed,
-      acceptanceRate: rate,
       noShows: stats.noShows,
     });
     rows.push({
@@ -338,7 +339,6 @@ async function getAdminPromotions(ctx, args) {
 
   return {
     tiers: PROMO_TIERS,
-    minAcceptanceRate: MIN_ACCEPTANCE_RATE,
     current: periodPayload(current, "in_progress", currentRows),
     last: periodPayload(last, "finished", lastRows),
   };
@@ -347,7 +347,6 @@ async function getAdminPromotions(ctx, args) {
 module.exports = {
   PROMO_START_WEEKEND,
   PROMO_START_WEEKDAY,
-  MIN_ACCEPTANCE_RATE,
   PROMO_TIERS,
   parseTimestampMs,
   acceptanceRate,
