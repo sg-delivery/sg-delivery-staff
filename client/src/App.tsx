@@ -14596,9 +14596,9 @@ function AdminVehiclesPricing() {
 
 // Missions & Promos: the weekly driver promotion. Two periods every week
 // (Asia/Singapore) — weekday Mon–Fri and weekend Sat–Sun — each with its
-// own completed-order tiers, highest tier only, gated on acceptance rate
-// at least 90% and 0 no-shows in the period. Earned bonuses are credited
-// to the driver's wallet after the period ends (the driver app credits
+// own completed-order tiers, highest tier only, gated on completed orders
+// and 0 no-shows in the period (acceptance is information only). Earned
+// bonuses are credited to the driver's wallet after the period ends (the driver app credits
 // them; opening this page is the backstop). Data comes from the
 // getAdminPromotions action: the current period and the last finished one.
 type PromoTier = { orders: number; bonusCents: number };
@@ -14685,7 +14685,7 @@ function AdminMissionsPromos({ token }: { token: string }) {
   });
   const data = promos.data;
   // Scheme summary falls back to the scheme as launched while loading (or
-  // if the fetch fails), so the page always states the tiers and gates.
+  // if the fetch fails), so the page always states the tiers and conditions.
   const tiers: { weekday: PromoTier[]; weekend: PromoTier[] } = data?.tiers ?? {
     weekday: [
       { orders: 10, bonusCents: 500 },
@@ -14698,7 +14698,6 @@ function AdminMissionsPromos({ token }: { token: string }) {
       { orders: 32, bonusCents: 4900 },
     ],
   };
-  const minAcceptance = Math.round((data?.minAcceptanceRate ?? 0.9) * 100);
   const schemeCards: { name: string; when: string; tiers: PromoTier[] }[] = [
     { name: "Weekday promotion", when: "Monday to Friday", tiers: tiers.weekday },
     { name: "Weekend promotion", when: "Saturday to Sunday", tiers: tiers.weekend },
@@ -14727,8 +14726,9 @@ function AdminMissionsPromos({ token }: { token: string }) {
         ))}
       </div>
       <p className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--dim)]">
-        Conditions, both periods: acceptance rate at least {minAcceptance}% and 0 no-shows
-        in the period. Miss either condition and no bonus is paid for that period.
+        Conditions, both periods: complete orders with 0 no-shows in the period.
+        A no-show means no bonus is paid for that period. Acceptance is shown for
+        information only and does not affect the bonus.
       </p>
       {promos.isPending && <p className="mt-4 text-sm text-[var(--dim)]">Loading promotions…</p>}
       {promos.isError && (
