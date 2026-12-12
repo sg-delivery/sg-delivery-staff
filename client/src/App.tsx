@@ -14596,8 +14596,8 @@ function AdminVehiclesPricing() {
 
 // Missions & Promos: the weekly driver promotion. Two periods every week
 // (Asia/Singapore) — weekday Mon–Fri and weekend Sat–Sun — each with its
-// own completed-order tiers, highest tier only, gated on completed orders
-// and 0 no-shows in the period (acceptance is information only). Earned
+// own completed-order tiers, highest tier only, gated on completed orders,
+// an acceptance rate of 90% or above, and 0 no-shows in the period. Earned
 // bonuses are credited to the driver's wallet after the period ends (the driver app credits
 // them; opening this page is the backstop). Data comes from the
 // getAdminPromotions action: the current period and the last finished one.
@@ -14622,7 +14622,15 @@ type PromoPeriod = {
   rows: PromoRow[];
 };
 
-function PromoPeriodTable({ title, period }: { title: string; period: PromoPeriod }) {
+function PromoPeriodTable({
+  title,
+  period,
+  minAcceptanceRate = 0.9,
+}: {
+  title: string;
+  period: PromoPeriod;
+  minAcceptanceRate?: number;
+}) {
   return (
     <div className="mt-6">
       <h3 className="font-display text-lg font-extrabold text-[var(--text)]">{title}</h3>
@@ -14654,7 +14662,13 @@ function PromoPeriodTable({ title, period }: { title: string; period: PromoPerio
                     )}
                   </th>
                   <td className="px-4 py-3 text-[var(--text)]">{row.completed}</td>
-                  <td className="px-4 py-3 text-[var(--text)]">
+                  <td
+                    className={`px-4 py-3 ${
+                      row.acceptanceRate >= minAcceptanceRate
+                        ? "text-[var(--text)]"
+                        : "font-display font-extrabold text-red-600 dark:text-red-400"
+                    }`}
+                  >
                     {Math.round(row.acceptanceRate * 100)}%
                     <span className="block text-xs text-[var(--dim)]">
                       {row.offers > 0 ? `${row.acceptedOffers} of ${row.offers} offers` : "no offers"}
@@ -14726,9 +14740,8 @@ function AdminMissionsPromos({ token }: { token: string }) {
         ))}
       </div>
       <p className="mt-3 rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm text-[var(--dim)]">
-        Conditions, both periods: complete orders with 0 no-shows in the period.
-        A no-show means no bonus is paid for that period. Acceptance is shown for
-        information only and does not affect the bonus.
+        Conditions, both periods: acceptance rate 90% or above and 0 no-shows in the
+        period. A no-show means no bonus is paid for that period.
       </p>
       {promos.isPending && <p className="mt-4 text-sm text-[var(--dim)]">Loading promotions…</p>}
       {promos.isError && (
@@ -14747,8 +14760,16 @@ function AdminMissionsPromos({ token }: { token: string }) {
       )}
       {!promos.isPending && !promos.isError && data && (
         <>
-          <PromoPeriodTable title="Current period" period={data.current} />
-          <PromoPeriodTable title="Last finished period" period={data.last} />
+          <PromoPeriodTable
+            title="Current period"
+            period={data.current}
+            minAcceptanceRate={data.minAcceptanceRate ?? 0.9}
+          />
+          <PromoPeriodTable
+            title="Last finished period"
+            period={data.last}
+            minAcceptanceRate={data.minAcceptanceRate ?? 0.9}
+          />
         </>
       )}
     </div>
