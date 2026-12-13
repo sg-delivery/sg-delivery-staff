@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import UpdateBanner from "./UpdateBanner";
+import RefreshButton from "./RefreshButton";
 import "./theme.css";
 import "leaflet/dist/leaflet.css";
 
@@ -65,6 +66,7 @@ createRoot(rootEl).render(
     <QueryClientProvider client={queryClient}>
       <App />
       <UpdateBanner />
+      <RefreshButton autoRefresh />
     </QueryClientProvider>
   </StrictMode>,
 );
