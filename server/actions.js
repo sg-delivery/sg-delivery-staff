@@ -2349,7 +2349,7 @@ const Actions = {
         configured: true,
         connected,
         projectUrl: import_supabase.SUPABASE_URL,
-        keyHint: key.slice(-4)
+        keyHint: (0, import_supabase.supabaseKeyHint)(key)
       };
     }
   }),
@@ -2370,7 +2370,7 @@ const Actions = {
       }
       if (!(0, import_supabase.isSupabasePublishableKey)(args.key)) {
         throw new Error(
-          "That is not the Publishable key. Paste the Publishable key from the project's API Keys page (it starts with sb_publishable_). Never paste the Secret key here \u2014 it bypasses Row Level Security and must not be stored in this app."
+          "That is not the Publishable key. Paste the Publishable key from the project's API Keys page (it starts with sb_publishable_). Never paste the Secret key here \u2014 it belongs only in the SUPABASE_SECRET_KEY environment variable on the Render server."
         );
       }
       const candidate = new import_supabase.SupabaseClient(args.key);

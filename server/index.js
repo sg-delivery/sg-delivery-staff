@@ -1,7 +1,8 @@
 // SG Delivery Staff — standalone server (Node 20 + Express).
 // Serves the API (POST /api/<actionName>) and the built client from
 // client/dist, same origin. Publishable Supabase key only (env var
-// SUPABASE_PUBLISHABLE_KEY takes precedence over the key saved on the
+// SUPABASE_SECRET_KEY (server-only, Render env) then
+// SUPABASE_PUBLISHABLE_KEY take precedence over the key saved on the
 // setup screen); never a Secret key. Actions are the ported Staff space
 // actions (server/actions.js): each has a zod `request` schema and a
 // `handler(ctx, args)`; the dispatcher validates the request body and
@@ -13,7 +14,7 @@ const { Actions } = require("./actions");
 // Standalone-only additions live outside the ported bundle: the driver
 // promotion action (Missions & Promos) is merged into Actions here.
 Actions.getAdminPromotions = require("./promotion").getAdminPromotions;
-const { getStoredSupabaseKey, SupabaseClient } = require("./supabase");
+const { getStoredSupabaseKey, SupabaseClient, supabaseKeyHint } = require("./supabase");
 const localstore = require("./localstore");
 const { completeInference } = require("./inference");
 
@@ -73,7 +74,7 @@ if (fs.existsSync(path.join(DIST, "index.html"))) {
 
 app.listen(PORT, async () => {
   console.log(`[server] listening on port ${PORT}`);
-  const fromEnv = !!(process.env.SUPABASE_PUBLISHABLE_KEY || "").trim();
+  const fromEnv = !!((process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_PUBLISHABLE_KEY || "").trim());
   const key = await getStoredSupabaseKey(null);
   if (!key) {
     console.log("[server] no Supabase key yet — open the setup screen to paste the Publishable key.");
@@ -81,10 +82,10 @@ app.listen(PORT, async () => {
     try {
       const connected = await new SupabaseClient(key).probe();
       console.log(
-        `[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${key.slice(-4)}), connected: ${connected}`
+        `[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${supabaseKeyHint(key)}), connected: ${connected}`
       );
     } catch (e) {
-      console.log(`[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${key.slice(-4)}), probe failed: ${e.message}`);
+      console.log(`[server] Supabase key ${fromEnv ? "(env)" : "(saved)"} (hint ...${supabaseKeyHint(key)}), probe failed: ${e.message}`);
     }
   }
   if (localstore.getSetting("hitpay_api_key")) console.log("[server] HitPay credentials saved.");

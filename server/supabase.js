@@ -1,13 +1,15 @@
 // SG Delivery Staff — Supabase client + settings, ported from the Staff
 // space (~/workspace/ts-spaces/sg-delivery-staff/server/src/supabase.ts).
-// The SupabaseClient is unchanged: it sends the Publishable key in both
-// the `apikey` and `Authorization: Bearer` headers, exactly as the live
-// Staff app does. Settings (Supabase key, HitPay key+salt, AI toggle)
-// that lived in the space's local drizzle store now live in the JSON
-// file store (./localstore); the env var SUPABASE_PUBLISHABLE_KEY takes
-// precedence over a saved key. Publishable key only — a Secret
-// (service_role) key is refused by isSupabasePublishableKey and any
-// stored one is deleted on sight.
+// Server-side only. The Secret (service_role) key is read ONLY from the
+// SUPABASE_SECRET_KEY environment variable on this Render server, so the
+// delivery_* tables can stay locked behind RLS with no anon policies.
+// It must never reach the client/browser, be pasted into any setup UI
+// (isSupabasePublishableKey refuses it there), be stored in the local
+// store (any stored one is deleted on sight), or be logged/hinted.
+// Fallback: SUPABASE_PUBLISHABLE_KEY env, then the saved setup key.
+// Keys go in the `apikey` header; `Authorization: Bearer` is added only
+// for legacy JWT keys (sb_secret_/sb_publishable_ are not bearer tokens).
+// Settings (HitPay key+salt, AI toggle) live in ./localstore.
 "use strict";
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -36,6 +38,7 @@ __export(supabase_exports, {
   getStoredHitPayCredentials: () => getStoredHitPayCredentials,
   getStoredSupabaseKey: () => getStoredSupabaseKey,
   isSupabasePublishableKey: () => isSupabasePublishableKey,
+  supabaseKeyHint: () => supabaseKeyHint,
   removeHitPayCredentials: () => removeHitPayCredentials,
   requireSupabase: () => requireSupabase,
   setAppSetting: () => setAppSetting,
@@ -49,8 +52,10 @@ const SETTINGS_KEY = "supabase_publishable_key";
 const SECRET_SETTINGS_KEY = "supabase_secret_key";
 const NOT_CONNECTED_MESSAGE = "Supabase is not connected yet. The admin needs to paste the Supabase Publishable key into the setup screen first \u2014 until then the app has nowhere to save or load its data.";
 async function getStoredSupabaseKey(ctx) {
-  // Env override wins (deploy-time key), exactly like the other
-  // standalone apps; otherwise the key saved on the setup screen.
+  // Server-only Secret key (Render env) first, then Publishable env,
+  // then the key saved on the setup screen.
+  const secretKey = (process.env.SUPABASE_SECRET_KEY ?? "").trim();
+  if (secretKey) return secretKey;
   const envKey = (process.env.SUPABASE_PUBLISHABLE_KEY ?? "").trim();
   if (envKey) return envKey;
   localstore.deleteSetting(SECRET_SETTINGS_KEY);
@@ -76,6 +81,22 @@ function isSupabasePublishableKey(key) {
     }
   }
   return false;
+}
+function isSecretKey(key) {
+  if (!key || typeof key !== "string") return false;
+  const k = key.trim();
+  if (k.startsWith("sb_secret_")) return true;
+  const parts = k.split(".");
+  if (parts.length === 3) {
+    try {
+      return JSON.parse(Buffer.from(parts[1] ?? "", "base64url").toString("utf8")).role === "service_role";
+    } catch { return false; }
+  }
+  return false;
+}
+// Never expose even a hint of the Secret key in UI responses or logs.
+function supabaseKeyHint(key) {
+  return key && !isSecretKey(key) ? key.slice(-4) : "";
 }
 async function getAppSetting(ctx, key) {
   const value = localstore.getSetting(key) ?? "";
@@ -116,7 +137,7 @@ class SupabaseClient {
         method,
         headers: {
           apikey: this.key,
-          Authorization: `Bearer ${this.key}`,
+          ...this.key.split(".").length === 3 ? { Authorization: `Bearer ${this.key}` } : {},
           "Content-Type": "application/json",
           ...options.prefer ? { Prefer: options.prefer } : {}
         },
@@ -208,7 +229,7 @@ class SupabaseClient {
         method: "POST",
         headers: {
           apikey: this.key,
-          Authorization: `Bearer ${this.key}`,
+          ...this.key.split(".").length === 3 ? { Authorization: `Bearer ${this.key}` } : {},
           "Content-Type": contentType,
           "x-upsert": "true"
         },
@@ -267,6 +288,7 @@ async function requireSupabase(ctx) {
   removeHitPayCredentials,
   requireSupabase,
   setAppSetting,
+  supabaseKeyHint,
   storeHitPayCredentials,
   storeSupabaseKey
 });
