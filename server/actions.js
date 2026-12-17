@@ -327,7 +327,11 @@ const orderSchema = import_space_sdk.z.object({
   deliveredAt: import_space_sdk.z.string().nullable(),
   createdAt: import_space_sdk.z.string()
 });
-function toOrder(sb, row, numericId, location) {
+async function toOrder(sb, row, numericId, location) {
+  const [pickupPhotoUrl, deliveryPhotoUrl] = await Promise.all([
+    sb.signedPhotoUrl(row.pickup_photo_path),
+    sb.signedPhotoUrl(row.delivery_photo_path || row.dropoff_photo_path)
+  ]);
   const stops = parseStops(row.stops);
   const fees = fareBreakdown(row, stops.length);
   const erpCharges = parseErpCharges(row.erp_charges);
@@ -388,8 +392,8 @@ function toOrder(sb, row, numericId, location) {
     driverLat: location?.lat ?? null,
     driverLng: location?.lng ?? null,
     driverLocationAt: location?.updated_at ?? null,
-    pickupPhotoUrl: row.pickup_photo_path ? sb.photoUrl(row.pickup_photo_path) : null,
-    deliveryPhotoUrl: row.delivery_photo_path ? sb.photoUrl(row.delivery_photo_path) : null,
+    pickupPhotoUrl,
+    deliveryPhotoUrl,
     cancelledBy: row.cancelled_by,
     cancelReason: row.cancel_reason,
     acceptedAt: row.accepted_at,
@@ -1502,7 +1506,11 @@ const customerOrderSchema = import_space_sdk.z.object({
   pickupPhotoUrl: import_space_sdk.z.string().nullable(),
   deliveryPhotoUrl: import_space_sdk.z.string().nullable()
 });
-function customerOrderFromRow(sb, row, numericId) {
+async function customerOrderFromRow(sb, row, numericId) {
+  const [pickupPhotoUrl, deliveryPhotoUrl] = await Promise.all([
+    sb.signedPhotoUrl(row.pickup_photo_path),
+    sb.signedPhotoUrl(row.delivery_photo_path || row.dropoff_photo_path)
+  ]);
   return {
     id: numericId,
     createdAt: row.created_at,
@@ -1513,8 +1521,8 @@ function customerOrderFromRow(sb, row, numericId) {
     vehicle: row.vehicle ?? "",
     totalCents: orderTotalCents(row),
     status: row.status,
-    pickupPhotoUrl: row.pickup_photo_path ? sb.photoUrl(row.pickup_photo_path) : null,
-    deliveryPhotoUrl: row.delivery_photo_path ? sb.photoUrl(row.delivery_photo_path) : null
+    pickupPhotoUrl,
+    deliveryPhotoUrl
   };
 }
 const subagentOverviewResponse = import_space_sdk.z.object({
@@ -1970,23 +1978,24 @@ const adminThreadResponse = import_space_sdk.z.object({
   adminPresent: import_space_sdk.z.boolean(),
   hasConversation: import_space_sdk.z.boolean()
 });
-function toAdminChatMessage(sb, row, participantRole) {
+async function toAdminChatMessage(sb, row, participantRole) {
   return {
     id: row.id,
     sender: toClientSender(row, participantRole),
     body: row.body,
     createdAt: row.created_at,
-    // The photo bytes live in the shared proof-photos bucket, so the
-    // public URL reads them back from either app. One exception:
+    // The photo bytes live in the shared proof-photos bucket, so a
+    // signed URL minted by this server reads them back from either
+    // app. One exception:
     // photos the driver app migrated from its own blob store carry a
     // "localblob:" path — those bytes never left that app's storage
     // and cannot be read from here, so the message shows without its
     // picture rather than with a broken image link.
-    photoUrl: row.photo_path && !row.photo_path.startsWith("localblob:") ? sb.photoUrl(row.photo_path) : null
+    photoUrl: row.photo_path && !row.photo_path.startsWith("localblob:") ? await sb.signedPhotoUrl(row.photo_path) : null
   };
 }
-function toAdminChatMessages(sb, rows, participantRole) {
-  return rows.map((row) => toAdminChatMessage(sb, row, participantRole));
+async function toAdminChatMessages(sb, rows, participantRole) {
+  return Promise.all(rows.map((row) => toAdminChatMessage(sb, row, participantRole)));
 }
 async function findAdminConversation(sb, role, participantId) {
   const rows = await sb.select(
@@ -2043,7 +2052,7 @@ async function setConversationFlags(sb, conversationId, flags) {
 }
 async function loadAdminThread(ctx, sb, conversation) {
   return {
-    messages: conversation ? toAdminChatMessages(
+    messages: conversation ? await toAdminChatMessages(
       sb,
       await listAdminMessages(sb, conversation.id),
       conversation.participant_role
@@ -2889,7 +2898,7 @@ const Actions = {
         fetchLocationMap(sb)
       ]);
       return {
-        orders: rows.map((row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id)))
+        orders: await Promise.all(rows.map((row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id))))
       };
     }
   }),
@@ -3010,7 +3019,7 @@ const Actions = {
         fetchLocationMap(sb)
       ]);
       return {
-        orders: rows.map((row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id)))
+        orders: await Promise.all(rows.map((row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id))))
       };
     }
   }),
@@ -4088,9 +4097,9 @@ const Actions = {
         (d) => (o.driver_name ?? "").toLowerCase() === (d.full_name ?? "").toLowerCase()
       );
       const mine = orderRows.filter((o) => ownerOf(o) !== void 0);
-      const orders = mine.map(
+      const orders = await Promise.all(mine.map(
         (row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id))
-      );
+      ));
       const todayStartMs = singaporeTodayStartMs();
       const ordersToday = mine.filter(
         (r) => Date.parse(r.created_at) >= todayStartMs
@@ -4156,6 +4165,10 @@ const Actions = {
         };
       }).sort((a, b) => b.amountCents - a.amountCents || b.earnedCents - a.earnedCents);
       const payoutsStillOwedCents = payouts.reduce((sum, p) => sum + p.amountCents, 0);
+      await Promise.all(mine.flatMap((r) => [
+        sb.signedPhotoUrl(r.pickup_photo_path),
+        sb.signedPhotoUrl(r.delivery_photo_path || r.dropoff_photo_path)
+      ]));
       const customerByKey = /* @__PURE__ */ new Map();
       for (const r of mine) {
         const name = (r.sender_name ?? "").trim();
@@ -4175,7 +4188,7 @@ const Actions = {
         entry.orderCount += 1;
         if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r);
         entry.lastMs = Math.max(entry.lastMs, Date.parse(r.created_at));
-        entry.orders.push(customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
+        entry.orders.push(await customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
         customerByKey.set(key, entry);
       }
       const customers = [...customerByKey.values()].sort((a, b) => b.orderCount - a.orderCount || b.lastMs - a.lastMs).map((c) => ({
@@ -4626,9 +4639,9 @@ const Actions = {
           subagentRows[i] = await ensureSubagentReferralCode(sb, s);
         }
       }
-      const orders = orderRows.map(
+      const orders = await Promise.all(orderRows.map(
         (row) => toOrder(sb, row, numbers.get(row.id) ?? 0, locations.get(row.id))
-      );
+      ));
       const subagentById = new Map(subagentRows.map((s) => [s.id, s]));
       const accountForOrder = (driverName, driverPlate) => driverRows.find(
         (d) => driverPlate && (d.plate_number ?? "") && driverPlate.toLowerCase() === (d.plate_number ?? "").toLowerCase()
@@ -4827,6 +4840,10 @@ const Actions = {
           permissions: subagentPermissionsOf(s)
         };
       });
+      await Promise.all(orderRows.flatMap((r) => [
+        sb.signedPhotoUrl(r.pickup_photo_path),
+        sb.signedPhotoUrl(r.delivery_photo_path || r.dropoff_photo_path)
+      ]));
       const customerByKey = /* @__PURE__ */ new Map();
       for (const r of orderRows) {
         const name = (r.sender_name ?? "").trim();
@@ -4846,7 +4863,7 @@ const Actions = {
         entry.orderCount += 1;
         if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r);
         entry.lastMs = Math.max(entry.lastMs, Date.parse(r.created_at));
-        entry.orders.push(customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
+        entry.orders.push(await customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
         customerByKey.set(key, entry);
       }
       const customers = [...customerByKey.values()].sort((a, b) => b.orderCount - a.orderCount || b.lastMs - a.lastMs).map((c) => ({
@@ -5573,7 +5590,7 @@ const Actions = {
           needsAdmin: c.needs_admin,
           adminPresent: c.admin_present
         },
-        messages: toAdminChatMessages(sb, messages, c.participant_role)
+        messages: await toAdminChatMessages(sb, messages, c.participant_role)
       };
     }
   }),
