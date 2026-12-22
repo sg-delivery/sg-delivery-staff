@@ -1323,6 +1323,92 @@ function documentStatusesFor(rows, driverId) {
     uploadedAt: mine.get(type)?.uploaded_at ?? null
   }));
 }
+// Same validation as the Driver server's document upload: the file type
+// is sniffed from the bytes (never trusted from the client), 8 MB cap,
+// JPG/PNG/WebP/PDF only, stored in the private driver-documents bucket
+// at driver-<id>/<doc_type>.<ext>, one row per slot (replace in place).
+function sniffDocumentMime(bytes) {
+  if (bytes.length > 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "image/jpeg";
+  if (bytes.length > 8 && bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) return "image/png";
+  if (bytes.length > 12 && bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+  if (bytes.length > 5 && bytes.toString("ascii", 0, 5) === "%PDF-") return "application/pdf";
+  return null;
+}
+function decodeDocumentBase64(value) {
+  const raw = String(value ?? "").trim();
+  const comma = raw.indexOf(",");
+  const b64 = raw.startsWith("data:") && comma >= 0 ? raw.slice(comma + 1) : raw;
+  if (!b64 || !/^[A-Za-z0-9+/=\s]+$/.test(b64)) return null;
+  try {
+    const bytes = Buffer.from(b64, "base64");
+    return bytes.length ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+async function storeAdminDriverDocument(sb, driverId, docType, dataBase64) {
+  if (!DRIVER_DOCUMENT_TYPES.some(([type]) => type === docType)) {
+    throw new Error("That document type is not recognised.");
+  }
+  const bytes = decodeDocumentBase64(dataBase64);
+  if (!bytes) throw new Error("No file was received. Please choose the document again.");
+  if (bytes.length > 8 * 1024 * 1024) throw new Error("That file is too large (max 8 MB).");
+  const mimeType = sniffDocumentMime(bytes);
+  if (!mimeType) throw new Error("Please upload a photo (JPG/PNG) or a PDF.");
+  const ext = mimeType === "application/pdf" ? "pdf" : mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+  const objectPath = `driver-${driverId}/${docType}.${ext}`;
+  try {
+    await sb.uploadObject("driver-documents", objectPath, bytes, mimeType);
+    const existing = await sb.select(
+      "delivery_driver_documents",
+      `select=id&driver_id=eq.${driverId}&doc_type=eq.${docType}&limit=1`
+    );
+    const row = {
+      driver_id: driverId,
+      doc_type: docType,
+      storage_path: objectPath,
+      mime_type: mimeType,
+      file_size: bytes.length,
+      uploaded_at: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    if (existing.length > 0) {
+      await sb.update("delivery_driver_documents", `id=eq.${existing[0].id}`, row);
+    } else {
+      await sb.insert("delivery_driver_documents", row);
+    }
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "";
+    if (/delivery_driver_documents|driver-documents|bucket/i.test(msg)) {
+      throw new Error(DOCUMENTS_SQL_HINT);
+    }
+    throw e;
+  }
+}
+// Shared payload for the admin document viewer and the admin upload
+// action's response, so the UI refreshes in place after an upload.
+async function adminDriverDocumentsPayload(sb, row) {
+  const { rows, setupRequired } = await fetchDriverDocumentRows(sb);
+  const mine = new Map(rows.filter((r) => r.driver_id === row.id).map((r) => [r.doc_type, r]));
+  const documents = [];
+  for (const [type, label] of DRIVER_DOCUMENT_TYPES) {
+    const doc = mine.get(type);
+    documents.push({
+      type,
+      label,
+      uploaded: Boolean(doc),
+      uploadedAt: doc?.uploaded_at ?? null,
+      mimeType: doc?.mime_type ?? null,
+      url: doc ? await sb.signedObjectUrl("driver-documents", doc.storage_path, 600) : null
+    });
+  }
+  return {
+    driverId: row.id,
+    driverName: row.full_name ?? "",
+    nricFull: row.nric_id ?? "",
+    setupRequired,
+    documents
+  };
+}
 const withdrawalSchema = import_space_sdk.z.object({
   id: import_space_sdk.z.number(),
   amountCents: import_space_sdk.z.number(),
@@ -5284,27 +5370,39 @@ const Actions = {
       await requireAdminSession(sb, args.token);
       const row = await fetchDriverById(sb, args.driverId).catch(() => null);
       if (!row) throw new Error("That driver account no longer exists.");
-      const { rows, setupRequired } = await fetchDriverDocumentRows(sb);
-      const mine = new Map(rows.filter((r) => r.driver_id === args.driverId).map((r) => [r.doc_type, r]));
-      const documents = [];
-      for (const [type, label] of DRIVER_DOCUMENT_TYPES) {
-        const doc = mine.get(type);
-        documents.push({
-          type,
-          label,
-          uploaded: Boolean(doc),
-          uploadedAt: doc?.uploaded_at ?? null,
-          mimeType: doc?.mime_type ?? null,
-          url: doc ? await sb.signedObjectUrl("driver-documents", doc.storage_path, 600) : null
-        });
-      }
-      return {
-        driverId: row.id,
-        driverName: row.full_name ?? "",
-        nricFull: row.nric_id ?? "",
-        setupRequired,
-        documents
-      };
+      return adminDriverDocumentsPayload(sb, row);
+    }
+  }),
+  adminUploadDriverDocument: (0, import_space_sdk.defineAction)({
+    description: "Admin-only upload/replace of one driver document from inside its box in Staff Admin Drivers. Requires a live admin session token (subagents cannot call it). Same validation as the driver's own upload: type sniffed from the bytes, JPG/PNG/WebP/PDF only, 8 MB cap, stored in the private driver-documents bucket with no public URL. Returns the refreshed document viewer payload with short-lived signed URLs.",
+    request: import_space_sdk.z.object({
+      token: import_space_sdk.z.string().min(1),
+      driverId: import_space_sdk.z.number().int().positive(),
+      docType: import_space_sdk.z.enum(DRIVER_DOCUMENT_TYPES.map(([type]) => type)),
+      dataBase64: import_space_sdk.z.string().min(1).max(14e6)
+    }),
+    response: import_space_sdk.z.object({
+      driverId: import_space_sdk.z.number(),
+      driverName: import_space_sdk.z.string(),
+      nricFull: import_space_sdk.z.string(),
+      setupRequired: import_space_sdk.z.boolean(),
+      documents: import_space_sdk.z.array(import_space_sdk.z.object({
+        type: import_space_sdk.z.string(),
+        label: import_space_sdk.z.string(),
+        uploaded: import_space_sdk.z.boolean(),
+        uploadedAt: import_space_sdk.z.string().nullable(),
+        mimeType: import_space_sdk.z.string().nullable(),
+        url: import_space_sdk.z.string().nullable()
+      }))
+    }),
+    async handler(ctx, args) {
+      const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await requireAdminSession(sb, args.token);
+      const row = await fetchDriverById(sb, args.driverId).catch(() => null);
+      if (!row) throw new Error("That driver account no longer exists.");
+      await storeAdminDriverDocument(sb, args.driverId, args.docType, args.dataBase64);
+      ctx.invalidateQueries();
+      return adminDriverDocumentsPayload(sb, row);
     }
   }),
   adminSuspendDriver: (0, import_space_sdk.defineAction)({

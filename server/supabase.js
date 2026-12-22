@@ -334,6 +334,43 @@ class SupabaseClient {
       throw new Error("The photo could not be uploaded to Supabase. Please try again.");
     }
   }
+  // Uploads (or replaces) an object in a PRIVATE bucket (driver
+  // documents), server-side only with this client's key. No public URL
+  // is ever produced for these objects; reads go through
+  // signedObjectUrl() after the caller's own session check.
+  async uploadObject(bucket, path, bytes, contentType) {
+    if (!bucket || !path) throw new Error("No document file was received.");
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 3e4);
+    let res;
+    try {
+      res = await fetch(
+        `${SUPABASE_URL}/storage/v1/object/${bucket}/${encodePhotoPath(String(path).replace(/^\/+/, ""))}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: this.key,
+            ...this.key.split(".").length === 3 ? { Authorization: `Bearer ${this.key}` } : {},
+            "Content-Type": contentType,
+            "x-upsert": "true"
+          },
+          body: bytes,
+          signal: ctl.signal
+        }
+      );
+    } catch {
+      throw new Error("Could not reach Supabase to upload the document. Please try again.");
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const text = await res.text().catch(() => "");
+      if (/bucket not found/i.test(text)) {
+        throw new Error("driver-documents bucket not found");
+      }
+      throw new Error("The document could not be uploaded to Supabase. Please try again.");
+    }
+  }
   // The old public URL for a stored photo path. Kept only as the
   // fallback while the bucket is still public — clients should get
   // signedPhotoUrl() below.
