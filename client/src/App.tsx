@@ -8447,15 +8447,41 @@ function maskNric(nric: string): string {
   return `Recorded ····${t.slice(-4)}`;
 }
 
+// Admin document upload payload: same handling as the Driver app —
+// images downscaled to JPEG (max 1600px), PDFs sent as-is, 8 MB cap.
+// The server sniffs the real type from the bytes either way.
+async function fileToAdminDocumentPayload(file: File): Promise<string> {
+  const MAX_BYTES = 8 * 1024 * 1024;
+  if (file.type === "application/pdf" || /\.pdf$/i.test(file.name || "")) {
+    if (file.size > MAX_BYTES) throw new Error("That PDF is too large (max 8 MB).");
+    return (await fileToBase64(file)).dataBase64;
+  }
+  if (!/^image\//.test(file.type)) {
+    throw new Error("Please choose a photo (JPG/PNG) or a PDF.");
+  }
+  const bitmap = await createImageBitmap(file).catch(() => null);
+  if (!bitmap) throw new Error("That photo format is not supported — please retake it.");
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.82);
+}
+
 // Admin-only document viewer: fetches short-lived signed URLs (and the
 // full NRIC) only when the admin deliberately taps View documents.
-// Missing documents are shown honestly as Missing.
-function AdminDriverDocuments({ token, driver }: { token: string; driver: AdminDriver }) {
+// Missing documents are shown honestly as Missing. Each box also has
+// an Upload / Replace button so the admin can add a document the
+// driver sent another way, into the same private storage.
+function AdminDriverDocuments({ token, driver, onChanged }: { token: string; driver: AdminDriver; onChanged?: () => void }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busyType, setBusyType] = useState("");
   const [data, setData] = useState<any>(null);
-  const statuses = driver.documents ?? [];
+  const statuses = data?.documents ?? driver.documents ?? [];
   const uploadedCount = statuses.filter((x: any) => x.uploaded).length;
   const missing = statuses.filter((x: any) => !x.uploaded).map((x: any) => x.label);
   async function toggle() {
@@ -8470,6 +8496,21 @@ function AdminDriverDocuments({ token, driver }: { token: string; driver: AdminD
       setError(e instanceof Error ? e.message : "Could not load the documents.");
     } finally {
       setLoading(false);
+    }
+  }
+  async function upload(doc: any, file: File) {
+    setError("");
+    setNotice("");
+    setBusyType(doc.type);
+    try {
+      const dataBase64 = await fileToAdminDocumentPayload(file);
+      setData(await api.adminUploadDriverDocument({ token, driverId: driver.id, docType: doc.type, dataBase64 }));
+      setNotice(`${doc.label} uploaded.`);
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not upload that document.");
+    } finally {
+      setBusyType("");
     }
   }
   return (
@@ -8496,6 +8537,9 @@ function AdminDriverDocuments({ token, driver }: { token: string; driver: AdminD
           {loading && <p className="text-sm text-[var(--dim)]">Loading documents…</p>}
           {error && (
             <p role="alert" className="rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
+          )}
+          {notice && (
+            <p role="status" className="rounded-[var(--radius)] bg-green-50 px-3 py-2.5 text-sm font-medium text-green-700 dark:bg-green-950 dark:text-green-300">{notice}</p>
           )}
           {data?.setupRequired && (
             <p className="rounded-[var(--radius)] bg-amber-50 px-3 py-2.5 text-sm font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
@@ -8531,6 +8575,27 @@ function AdminDriverDocuments({ token, driver }: { token: string; driver: AdminD
                         ? `Uploaded${doc.uploadedAt ? ` ${fmtAdminDate(doc.uploadedAt)}` : ""} · tap to enlarge`
                         : "Not uploaded yet"}
                     </p>
+                    <label
+                      className={`mt-2 flex cursor-pointer items-center justify-center rounded-full px-3 py-1.5 text-center font-display text-sm font-extrabold ${
+                        busyType === doc.type
+                          ? "bg-neutral-300 text-neutral-600"
+                          : "bg-neutral-800 text-white dark:bg-neutral-700"
+                      }`}
+                    >
+                      {busyType === doc.type ? "Uploading…" : doc.uploaded ? "Replace" : "Upload"}
+                      <input
+                        type="file"
+                        accept="image/*,.pdf,application/pdf"
+                        className="hidden"
+                        disabled={busyType !== ""}
+                        aria-label={`${doc.uploaded ? "Replace" : "Upload"} ${doc.label} for ${driver.name}`}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (file) void upload(doc, file);
+                        }}
+                      />
+                    </label>
                   </div>
                 ))}
               </div>
@@ -8620,7 +8685,7 @@ function AdminDriverCard({
           </div>
         ))}
       </dl>
-      <AdminDriverDocuments token={token} driver={d} />
+      <AdminDriverDocuments token={token} driver={d} onChanged={onChanged} />
       <ContactButtons phone={d.phone} name={d.name} />
       {error && (
         <p role="alert" className="mt-2 rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>

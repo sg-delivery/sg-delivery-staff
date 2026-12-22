@@ -1162,6 +1162,56 @@ export const FIELDS: Record<string, any> = {
       "required": true
     }
   },
+  "adminRejectDriver": {
+    "token": {
+      "name": "token"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any",
+      "required": true
+    }
+  },
+  "adminDeleteDriver": {
+    "token": {
+      "name": "token"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any",
+      "required": true
+    }
+  },
+  "adminDriverDocuments": {
+    "token": {
+      "name": "token"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any",
+      "required": true
+    }
+  },
+  "adminUploadDriverDocument": {
+    "token": {
+      "name": "token"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any",
+      "required": true
+    },
+    "docType": {
+      "name": "docType"
+    },
+    "dataBase64": {
+      "name": "dataBase64"
+    }
+  },
   "adminSuspendDriver": {
     "token": {
       "name": "token"
