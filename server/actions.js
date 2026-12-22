@@ -1713,6 +1713,8 @@ const adminOverviewResponse = import_space_sdk.z.object({
       // Staff approval state: false until an admin approves the driver
       // from the Drivers tab (delivery_drivers.approved).
       approved: import_space_sdk.z.boolean(),
+      rejected: import_space_sdk.z.boolean(),
+      createdAt: import_space_sdk.z.string().nullable(),
       // Suspension state (delivery_drivers.suspended / suspended_reason
       // / suspended_at, set by the admin-only suspend / reinstate
       // actions): false / "" / null while the driver is not suspended —
@@ -4777,6 +4779,8 @@ const Actions = {
           plate: d.plate_number ?? "",
           onDuty: d.on_duty === true || d.on_duty === 1,
           approved: d.approved === true || d.approved === 1,
+          rejected: d.rejected === true || d.rejected === 1,
+          createdAt: d.created_at ?? null,
           // Suspension: a missing column (SQL not run yet) reads as
           // not suspended, so the overview never breaks over it.
           suspended: d.suspended === true || d.suspended === 1,
@@ -5148,9 +5152,60 @@ const Actions = {
       if (!row) {
         throw new Error("That driver account no longer exists.");
       }
-      await sb.update("delivery_drivers", `id=eq.${args.driverId}`, {
-        approved: true
-      });
+      try {
+        await sb.update("delivery_drivers", `id=eq.${args.driverId}`, {
+          approved: true,
+          rejected: false
+        });
+      } catch (e) {
+        if (!/rejected/i.test(e instanceof Error ? e.message : "")) throw e;
+        await sb.update("delivery_drivers", `id=eq.${args.driverId}`, { approved: true });
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  adminRejectDriver: (0, import_space_sdk.defineAction)({
+    description: "Rejects a driver from the Admin Drivers tab: sets delivery_drivers.rejected = true, approved = false and takes them off duty. The record is kept (not deleted) so it can be approved later. Admin-only. Needs the rejected column SQL run once in Supabase; until then answers with that SQL.",
+    request: import_space_sdk.z.object({
+      token: import_space_sdk.z.string().min(1).max(200),
+      driverId: import_space_sdk.z.number().int().positive()
+    }),
+    response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
+    async handler(ctx, args) {
+      const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await requireAdminSession(sb, args.token);
+      const row = await fetchDriverById(sb, args.driverId).catch(() => null);
+      if (!row) throw new Error("That driver account no longer exists.");
+      try {
+        await sb.update("delivery_drivers", `id=eq.${args.driverId}`, {
+          rejected: true,
+          approved: false,
+          on_duty: false
+        });
+      } catch (e) {
+        if (/rejected/i.test(e instanceof Error ? e.message : "")) {
+          throw new Error("Run this once in Supabase SQL Editor first: alter table delivery_drivers add column if not exists rejected boolean not null default false;");
+        }
+        throw e;
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    }
+  }),
+  adminDeleteDriver: (0, import_space_sdk.defineAction)({
+    description: "Deletes a driver account from the Admin Drivers tab. Orders keep their recorded driver name/plate. Admin-only; the UI asks for confirmation first.",
+    request: import_space_sdk.z.object({
+      token: import_space_sdk.z.string().min(1).max(200),
+      driverId: import_space_sdk.z.number().int().positive()
+    }),
+    response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
+    async handler(ctx, args) {
+      const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await requireAdminSession(sb, args.token);
+      const row = await fetchDriverById(sb, args.driverId).catch(() => null);
+      if (!row) throw new Error("That driver account no longer exists.");
+      await sb.remove("delivery_drivers", `id=eq.${args.driverId}`);
       ctx.invalidateQueries();
       return { ok: true };
     }
