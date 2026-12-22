@@ -1286,6 +1286,43 @@ function deliveredOrdersForDriver(driver, delivered) {
 function maskBankAccount(account) {
   return account ? `\u2022\u2022\u2022\u2022 ${account.slice(-4)}` : "";
 }
+// NRIC masking: the overview/list only ever carries the masked form.
+// The full number is returned only by adminDriverDocuments, which the
+// admin opens deliberately (View documents) with a live admin session.
+function maskNricValue(nric) {
+  const t = String(nric ?? "").trim();
+  return t ? `\u2022\u2022\u2022\u2022${t.slice(-4)}` : "";
+}
+const DRIVER_DOCUMENT_TYPES = [
+  ["profile_photo", "Profile photo"],
+  ["nric_front", "NRIC / ID \u2014 front"],
+  ["nric_back", "NRIC / ID \u2014 back"],
+  ["licence_front", "Driving licence \u2014 front"],
+  ["licence_back", "Driving licence \u2014 back"],
+  ["vehicle_insurance", "Vehicle insurance"],
+  ["vehicle_registration", "Vehicle registration / log card"],
+  ["vehicle_photo", "Vehicle photo (plate visible)"]
+];
+const DOCUMENTS_SQL_HINT = "Run supabase-schema-delivery-driver-documents.sql once in the Supabase SQL Editor first (private driver-documents bucket + delivery_driver_documents table).";
+async function fetchDriverDocumentRows(sb) {
+  try {
+    return { rows: await sb.select("delivery_driver_documents", "order=driver_id.asc,doc_type.asc&limit=10000"), setupRequired: false };
+  } catch (e) {
+    if (/delivery_driver_documents/i.test(e instanceof Error ? e.message : "")) {
+      return { rows: [], setupRequired: true };
+    }
+    throw e;
+  }
+}
+function documentStatusesFor(rows, driverId) {
+  const mine = new Map(rows.filter((r) => r.driver_id === driverId).map((r) => [r.doc_type, r]));
+  return DRIVER_DOCUMENT_TYPES.map(([type, label]) => ({
+    type,
+    label,
+    uploaded: mine.has(type),
+    uploadedAt: mine.get(type)?.uploaded_at ?? null
+  }));
+}
 const withdrawalSchema = import_space_sdk.z.object({
   id: import_space_sdk.z.number(),
   amountCents: import_space_sdk.z.number(),
@@ -1756,9 +1793,18 @@ const adminOverviewResponse = import_space_sdk.z.object({
       // The driver's bank account number, masked to its last 4 digits —
       // shown in the full driver detail so staff can check the record
       // before approving. The full number never leaves the server.
-      bankAccountMasked: import_space_sdk.z.string()
+      bankAccountMasked: import_space_sdk.z.string(),
+      // Document upload status only (no URLs/paths): the signed URLs
+      // come from adminDriverDocuments when the admin opens the viewer.
+      documents: import_space_sdk.z.array(import_space_sdk.z.object({
+        type: import_space_sdk.z.string(),
+        label: import_space_sdk.z.string(),
+        uploaded: import_space_sdk.z.boolean(),
+        uploadedAt: import_space_sdk.z.string().nullable()
+      }))
     })
   ),
+  documentsSetupRequired: import_space_sdk.z.boolean(),
   // Drivers' profile-change requests, pending first, then done —
   // newest first inside each group. The admin applies a request by
   // editing that driver's profile on the Drivers tab, then marks the
@@ -4595,7 +4641,7 @@ const Actions = {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
       await requireAdminSession(sb, args.token);
       const weekStartMs = singaporeTodayStartMs() - 6 * 24 * 60 * 60 * 1e3;
-      const [orderRows, driverRows, subagentRows, withdrawalRows, profileRequestRows, numbers, locations, weekRows, searchingRows, deliveredCountRows, cancelledCountRows] = await Promise.all([
+      const [orderRows, driverRows, subagentRows, withdrawalRows, profileRequestRows, numbers, locations, weekRows, searchingRows, deliveredCountRows, cancelledCountRows, driverDocuments] = await Promise.all([
         sb.select(
           "delivery_orders",
           "order=created_at.desc,id.desc&limit=200"
@@ -4627,7 +4673,8 @@ const Actions = {
         sb.select(
           "delivery_orders",
           "select=id&status=eq.cancelled&limit=100000"
-        )
+        ),
+        fetchDriverDocumentRows(sb)
       ]);
       for (let i = 0; i < driverRows.length; i++) {
         const d = driverRows[i];
@@ -4807,13 +4854,14 @@ const Actions = {
           email: d.email ?? "",
           homeAddress: d.home_address ?? "",
           postalCode: d.postal_code ?? "",
-          nric: d.nric_id ?? "",
+          nric: maskNricValue(d.nric_id ?? ""),
           referralCode: d.my_referral_code ?? "",
           referredBy: d.referred_by ?? "",
           licenceClasses: licencesToText(d.licences),
           jobType: d.job_type ?? "",
           bankName: d.bank_name ?? "",
-          bankAccountMasked: maskBankAccount(d.bank_account_number ?? "")
+          bankAccountMasked: maskBankAccount(d.bank_account_number ?? ""),
+          documents: documentStatusesFor(driverDocuments.rows, d.id)
         };
       });
       const profileRequests = [
@@ -4948,6 +4996,7 @@ const Actions = {
         last7Days,
         orders,
         drivers,
+        documentsSetupRequired: driverDocuments.setupRequired,
         subagents,
         customers,
         payouts,
@@ -5210,6 +5259,54 @@ const Actions = {
       return { ok: true };
     }
   }),
+  adminDriverDocuments: (0, import_space_sdk.defineAction)({
+    description: "Admin-only driver document viewer: returns every document slot for one driver with a short-lived (10 minute) signed URL for each uploaded file from the private driver-documents bucket, missing slots marked honestly, plus the full NRIC. This deliberate open is the only place the full NRIC and document URLs leave the server; the drivers list/overview carries masked NRIC and upload status only. Requires a live admin session token; subagents cannot call it.",
+    request: import_space_sdk.z.object({
+      token: import_space_sdk.z.string().min(1).max(200),
+      driverId: import_space_sdk.z.number().int().positive()
+    }),
+    response: import_space_sdk.z.object({
+      driverId: import_space_sdk.z.number(),
+      driverName: import_space_sdk.z.string(),
+      nricFull: import_space_sdk.z.string(),
+      setupRequired: import_space_sdk.z.boolean(),
+      documents: import_space_sdk.z.array(import_space_sdk.z.object({
+        type: import_space_sdk.z.string(),
+        label: import_space_sdk.z.string(),
+        uploaded: import_space_sdk.z.boolean(),
+        uploadedAt: import_space_sdk.z.string().nullable(),
+        mimeType: import_space_sdk.z.string().nullable(),
+        url: import_space_sdk.z.string().nullable()
+      }))
+    }),
+    async handler(ctx, args) {
+      const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await requireAdminSession(sb, args.token);
+      const row = await fetchDriverById(sb, args.driverId).catch(() => null);
+      if (!row) throw new Error("That driver account no longer exists.");
+      const { rows, setupRequired } = await fetchDriverDocumentRows(sb);
+      const mine = new Map(rows.filter((r) => r.driver_id === args.driverId).map((r) => [r.doc_type, r]));
+      const documents = [];
+      for (const [type, label] of DRIVER_DOCUMENT_TYPES) {
+        const doc = mine.get(type);
+        documents.push({
+          type,
+          label,
+          uploaded: Boolean(doc),
+          uploadedAt: doc?.uploaded_at ?? null,
+          mimeType: doc?.mime_type ?? null,
+          url: doc ? await sb.signedObjectUrl("driver-documents", doc.storage_path, 600) : null
+        });
+      }
+      return {
+        driverId: row.id,
+        driverName: row.full_name ?? "",
+        nricFull: row.nric_id ?? "",
+        setupRequired,
+        documents
+      };
+    }
+  }),
   adminSuspendDriver: (0, import_space_sdk.defineAction)({
     description: "Suspends a driver from the Admin page's Drivers tab: sets delivery_drivers.suspended = true with the admin's reason and the time (suspended_reason / suspended_at) and takes the driver off duty. The event is kept in the driver's suspension history (shown as the timeline on their card), so it survives a later reinstatement. Suspension is admin-only \u2014 a live admin session token is required and checked server-side. The suspension columns are added by the admin in the Supabase SQL Editor; until they exist this action answers with a plain message naming the SQL to run, and every other screen keeps working with the driver shown as not suspended.",
     request: import_space_sdk.z.object({
@@ -5299,8 +5396,12 @@ const Actions = {
           throw new Error("That phone number is already used by another driver account.");
         }
       }
+      const columns = profileToColumns(args);
+      // The overview only sends the masked NRIC; saving it back would
+      // destroy the real number, so a masked value keeps the stored one.
+      if (/^\u2022/.test(String(columns.nric_id ?? ""))) columns.nric_id = row.nric_id ?? "";
       const updated = await sb.update("delivery_drivers", `id=eq.${args.driverId}`, {
-        ...profileToColumns(args),
+        ...columns,
         phone
       });
       const next = updated[0];

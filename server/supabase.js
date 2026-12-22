@@ -380,6 +380,33 @@ class SupabaseClient {
     signedPhotoInFlight.set(p, promise);
     return promise;
   }
+  // Signed, short-lived URL for a PRIVATE bucket object (driver
+  // documents). Unlike signedPhotoUrl there is NO public fallback:
+  // if signing fails this throws, so a document is never exposed
+  // through a permanent public link. Default 10 minutes.
+  async signedObjectUrl(bucket, path, expiresInSeconds = 600) {
+    if (!bucket || !path) throw new Error("No document file is recorded.");
+    const res = await fetch(
+      `${SUPABASE_URL}/storage/v1/object/sign/${bucket}/${encodePhotoPath(String(path).replace(/^\/+/, ""))}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: this.key,
+          ...this.key.split(".").length === 3 ? { Authorization: `Bearer ${this.key}` } : {},
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ expiresIn: expiresInSeconds })
+      }
+    );
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+    if (!res.ok) throw new Error(`Storage sign failed (${res.status})`);
+    const signed = data && (data.signedURL || data.signedUrl || data.signed_url);
+    if (!signed || typeof signed !== "string") throw new Error("Storage sign returned no URL.");
+    if (/^https?:\/\//i.test(signed)) return signed;
+    return `${SUPABASE_URL}/storage/v1${signed.startsWith("/") ? "" : "/"}${signed}`;
+  }
   // A one-shot connectivity probe used by the settings screens: true
   // only when Supabase actually answers a read with this key.
   async probe() {
