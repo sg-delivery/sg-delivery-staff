@@ -8372,7 +8372,7 @@ function AdminDriverFullDetails({ driver }: { driver: AdminDriver }) {
     { label: "Phone", value: driver.phone },
     { label: "Home address", value: driver.homeAddress },
     { label: "Postal code", value: driver.postalCode },
-    { label: "NRIC / ID", value: driver.nric },
+    { label: "NRIC / ID", value: maskNric(driver.nric) },
     { label: "Referred by", value: driver.referredBy },
     { label: "Mode of transport", value: vehicleNameFor(driver.vehicle) },
     { label: "Plate number", value: driver.plate },
@@ -8427,6 +8427,147 @@ function AdminDriverFullDetails({ driver }: { driver: AdminDriver }) {
         </dl>
       )}
     </div>
+  );
+}
+
+
+// GoRide-style driver card for the Admin Drivers tab: status, contact,
+// vehicle, document/record status, and Approve / Reject / Suspend /
+// Delete / View details actions. NRIC is only ever shown masked.
+function driverStatus(d: AdminDriver): "pending" | "approved" | "rejected" | "suspended" {
+  if (d.suspended) return "suspended";
+  if (d.rejected) return "rejected";
+  if (d.approved) return "approved";
+  return "pending";
+}
+function maskNric(nric: string): string {
+  const t = (nric || "").trim();
+  if (!t) return "Not recorded";
+  return `Recorded ····${t.slice(-4)}`;
+}
+function AdminDriverCard({
+  token,
+  driver: d,
+  subagents,
+  profileHistory,
+  suspensionHistory,
+  onChanged,
+}: {
+  token: string;
+  driver: AdminDriver;
+  subagents: { id: number; name: string; code: string }[];
+  profileHistory: AdminOverview["profileHistory"];
+  suspensionHistory: AdminOverview["suspensionHistory"];
+  onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [error, setError] = useState("");
+  const status = driverStatus(d);
+  const act = useMutation({
+    mutationFn: async (kind: "approve" | "reject" | "delete") =>
+      kind === "approve"
+        ? await api.adminApproveDriver({ token, driverId: d.id })
+        : kind === "reject"
+          ? await api.adminRejectDriver({ token, driverId: d.id })
+          : await api.adminDeleteDriver({ token, driverId: d.id }),
+    onSuccess: () => { setError(""); setConfirmDelete(false); onChanged(); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Could not save that."),
+  });
+  const docs: { label: string; value: string }[] = [
+    { label: "NRIC / ID", value: maskNric(d.nric) },
+    { label: "Driving licence", value: d.licenceClasses || "Not recorded" },
+    { label: "Vehicle", value: d.plate ? `${vehicleNameFor(d.vehicle)} · ${d.plate}` : "Not recorded" },
+    { label: "Home address", value: d.homeAddress ? "Recorded" : "Not recorded" },
+    { label: "Bank account", value: d.bankAccountMasked ? `${d.bankName || "Bank"} · ${d.bankAccountMasked}` : "Not recorded" },
+    { label: "Job type", value: d.jobType || "Not recorded" },
+  ];
+  const recorded = docs.filter((x) => x.value !== "Not recorded").length;
+  const pill =
+    status === "approved" ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+    : status === "pending" ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
+    : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300";
+  return (
+    <li className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="font-display text-base font-extrabold text-[var(--text)]">{d.name}</p>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold capitalize ${pill}`}>{status}</span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.onDuty ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-300"}`}>
+          {d.onDuty ? "Online" : "Offline"}
+        </span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.nric ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>
+          {d.nric ? "Identity recorded" : "Identity not recorded"}
+        </span>
+      </div>
+      <p className="mt-1.5 text-sm text-[var(--dim)]">
+        {d.phone}{d.email ? ` · ${d.email}` : ""}
+      </p>
+      <p className="text-sm text-[var(--dim)]">
+        {d.homeAddress ? `${d.homeAddress}${d.postalCode ? ` S(${d.postalCode})` : ""}` : "Address not recorded"}
+      </p>
+      <p className="text-sm text-[var(--dim)]">
+        NRIC: {maskNric(d.nric)}
+      </p>
+      <p className="text-sm text-[var(--text)]">
+        {vehicleNameFor(d.vehicle)}{d.plate ? ` · Plate: ${d.plate}` : ""}
+        {d.subagentName ? ` · Subagent: ${d.subagentName} · ${d.subagentCode}` : " · No subagent"}
+      </p>
+      <p className="mt-0.5 text-xs text-[var(--dim)]">
+        {d.createdAt ? `Signed up ${fmtAdminDate(d.createdAt)} · ` : ""}Documents/record {recorded}/{docs.length} recorded · {d.deliveredJobs} completed job{d.deliveredJobs === 1 ? "" : "s"} · {sgd(d.payoutCents)} earned
+      </p>
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
+        {docs.map((x) => (
+          <div key={x.label}>
+            <dt className="text-xs font-semibold text-[var(--dim)]">{x.label}</dt>
+            <dd className={`text-sm ${x.value === "Not recorded" ? "text-[var(--dim)]" : "text-[var(--text)]"}`}>{x.value}</dd>
+          </div>
+        ))}
+      </dl>
+      <ContactButtons phone={d.phone} name={d.name} />
+      {error && (
+        <p role="alert" className="mt-2 rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-3">
+        <span className="text-sm font-semibold capitalize text-[var(--dim)]">Approval: {status}</span>
+        {status !== "approved" && (
+          <button type="button" disabled={act.isPending} onClick={() => act.mutate("approve")} aria-label={`Approve driver ${d.name}`} className="rounded-full bg-emerald-700 px-4 py-1.5 font-display text-sm font-extrabold text-white disabled:opacity-50">Approve</button>
+        )}
+        {status !== "rejected" && (
+          <button type="button" disabled={act.isPending} onClick={() => act.mutate("reject")} aria-label={`Reject driver ${d.name}`} className="rounded-full bg-red-600 px-4 py-1.5 font-display text-sm font-extrabold text-white disabled:opacity-50">Reject</button>
+        )}
+        <button type="button" onClick={() => setOpen(true)} aria-label={`${d.suspended ? "Reinstate" : "Suspend"} driver ${d.name}`} className="rounded-full bg-neutral-800 px-4 py-1.5 font-display text-sm font-extrabold text-white dark:bg-neutral-700">
+          {d.suspended ? "Reinstate" : "Suspend"}
+        </button>
+        {!confirmDelete ? (
+          <button type="button" disabled={act.isPending} onClick={() => setConfirmDelete(true)} aria-label={`Delete driver ${d.name}`} className="rounded-full border border-red-300 px-4 py-1.5 font-display text-sm font-extrabold text-red-700 dark:border-red-800 dark:text-red-300 disabled:opacity-50">Delete</button>
+        ) : (
+          <>
+            <span className="text-sm font-semibold text-red-700 dark:text-red-300">Delete this driver account?</span>
+            <button type="button" disabled={act.isPending} onClick={() => act.mutate("delete")} className="rounded-full bg-red-700 px-4 py-1.5 font-display text-sm font-extrabold text-white disabled:opacity-50">{act.isPending ? "Deleting…" : "Yes, delete"}</button>
+            <button type="button" onClick={() => setConfirmDelete(false)} className="rounded-full border border-[var(--border)] px-4 py-1.5 font-display text-sm font-extrabold text-[var(--text)]">Cancel</button>
+          </>
+        )}
+        <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={`${open ? "Hide" : "View"} details for ${d.name}`} className="rounded-full bg-neutral-800 px-4 py-1.5 font-display text-sm font-extrabold text-white dark:bg-neutral-700">
+          {open ? "Hide details" : "View details"}
+        </button>
+      </div>
+      {open && (
+        <div>
+          <AdminDriverFullDetails driver={d} />
+          <AdminDriverSubagentPicker token={token} driverId={d.id} currentSubagentId={d.subagentId} subagents={subagents} onSaved={onChanged} />
+          <DriverJobUnlockEditor
+            savedUnlocked={d.jobTypesUnlocked}
+            enabledNow={d.jobTypesEnabled}
+            saveUnlocks={async (unlocked) => await api.setDriverJobTypeUnlocks({ token, driverId: d.id, unlocked })}
+            onSaved={onChanged}
+          />
+          <AdminDriverProfileEditor token={token} driver={d} />
+          <AdminDriverProfileHistory entries={profileHistory} />
+          <AdminDriverSuspensionControls token={token} driver={d} onChanged={onChanged} />
+          <AdminDriverSuspensionHistory entries={suspensionHistory} />
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -14885,9 +15026,15 @@ function AdminPage({
   // The Drivers / Customers tab lists after the search box and filter
   // pills are applied.
   const driverQuery = driverSearch.trim().toLowerCase();
+  const driverCounts = {
+    total: (data?.drivers ?? []).length,
+    pending: (data?.drivers ?? []).filter((d) => driverStatus(d) === "pending").length,
+    approved: (data?.drivers ?? []).filter((d) => driverStatus(d) === "approved").length,
+    rejected: (data?.drivers ?? []).filter((d) => driverStatus(d) === "rejected").length,
+    suspended: (data?.drivers ?? []).filter((d) => driverStatus(d) === "suspended").length,
+  };
   const visibleDrivers = (data?.drivers ?? []).filter((d) => {
-    if (driverFilter === "drivers" && d.suspended) return false;
-    if (driverFilter === "suspended" && !d.suspended) return false;
+    if (driverFilter !== "all" && driverStatus(d) !== driverFilter) return false;
     if (!driverQuery) return true;
     return (
       d.name.toLowerCase().includes(driverQuery) ||
@@ -14895,7 +15042,6 @@ function AdminPage({
       d.plate.toLowerCase().includes(driverQuery)
     );
   });
-  const waitingDrivers = visibleDrivers.filter((d) => !d.approved);
   const customerQuery = customerSearch.trim().toLowerCase();
   const visibleCustomers = (data?.customers ?? []).filter(
     (c) =>
@@ -14911,7 +15057,7 @@ function AdminPage({
   // Dashboard always reports the whole queue), the completion rate
   // from the overview's all-time delivered / cancelled totals, and the
   // time-of-day greeting in Singapore time.
-  const waitingApproval = (data?.drivers ?? []).filter((d) => !d.approved);
+  const waitingApproval = (data?.drivers ?? []).filter((d) => driverStatus(d) === "pending");
   const suspendedDrivers = (data?.drivers ?? []).filter((d) => d.suspended);
   const finishedOrders = stats ? stats.deliveredOrders + stats.cancelledOrders : 0;
   const completionLabel =
@@ -15385,180 +15531,79 @@ function AdminPage({
       {data && tab === "drivers" && (
         <div>
           <h2 className="mt-5 font-display text-2xl font-extrabold text-[var(--text)]">Drivers</h2>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            {stats?.activeDrivers ?? 0} of {data.drivers.length} registered driver{data.drivers.length === 1 ? "" : "s"} on duty now.
+          <p className="mt-1 text-sm font-semibold text-[var(--text)]">
+            Total {driverCounts.total} driver(s) · Pending {driverCounts.pending} · Approved {driverCounts.approved} · Rejected {driverCounts.rejected} · Suspended {driverCounts.suspended}
           </p>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">
+            {stats?.activeDrivers ?? 0} on duty now. New drivers stay Pending and can&rsquo;t take jobs until approved.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Filter drivers by status">
+            {([
+              ["all", `Total ${driverCounts.total}`],
+              ["pending", `Pending ${driverCounts.pending}`],
+              ["approved", `Approved ${driverCounts.approved}`],
+              ["rejected", `Rejected ${driverCounts.rejected}`],
+              ["suspended", `Suspended ${driverCounts.suspended}`],
+            ] as [string, string][]).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={driverFilter === key}
+                onClick={() => setDriverFilter(key)}
+                className={`rounded-full px-4 py-2 font-display text-sm font-extrabold ${driverFilter === key ? "bg-[var(--accent)] text-white" : "bg-neutral-800 text-white dark:bg-neutral-700"}`}
+              >
+                {label}
+              </button>
+            ))}
+            <button type="button" onClick={() => goTab("payments")} className="rounded-full bg-neutral-800 px-4 py-2 font-display text-sm font-extrabold text-white dark:bg-neutral-700">
+              🔴 Driver Wallets
+            </button>
+            <button type="button" onClick={() => goTab("settings")} className="rounded-full bg-neutral-800 px-4 py-2 font-display text-sm font-extrabold text-white dark:bg-neutral-700">
+              Driver Settings
+            </button>
+          </div>
           <AccountsFilterBar
             searchLabel="Search drivers by name, phone or plate"
             searchPlaceholder="Search name, phone, plate"
             searchValue={driverSearch}
             onSearchChange={setDriverSearch}
-            pills={[
-              { key: "all", label: "All" },
-              { key: "drivers", label: "Drivers" },
-              { key: "suspended", label: "Suspended" },
-            ]}
+            pills={[]}
             activePill={driverFilter}
             onPillChange={setDriverFilter}
           />
-          <h3 className="mt-6 font-display text-lg font-extrabold text-[var(--text)]">
-            Waiting for approval
-            {waitingDrivers.length > 0 ? ` · ${waitingDrivers.length} waiting` : ""}
-          </h3>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            New drivers sign up here first — including drivers a subagent adds. They
-            can&rsquo;t go on duty or take jobs until you approve them.
-          </p>
-          {waitingDrivers.length === 0 ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              {data.drivers.some((d) => !d.approved)
-                ? "No waiting drivers match your search or filter."
-                : "No drivers are waiting for approval."}
-            </p>
+          {data.drivers.length === 0 ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">No drivers have signed up yet. Drivers register from the Driver side&rsquo;s sign-up page.</p>
+          ) : visibleDrivers.length === 0 ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">No drivers match this filter or search.</p>
           ) : (
-            <ul className="mt-3 space-y-3">
-              {waitingDrivers.map((d) => (
-                <li key={d.id} className="rounded-2xl border border-amber-300 bg-[var(--surface)] p-4 dark:border-amber-800">
-                  <div className="flex items-start gap-3">
-                    <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] font-display text-base font-extrabold text-[var(--accent-dark)]">
-                      {d.name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "?"}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate font-display text-base font-extrabold text-[var(--text)]">{d.name}</p>
-                      <p className="mt-0.5 text-sm text-[var(--dim)]">{d.phone}</p>
-                      <p className="text-sm text-[var(--dim)]">
-                        {vehicleNameFor(d.vehicle)} · {d.plate}
-                      </p>
-                      {d.subagentName && (
-                        <p className="text-sm text-[var(--dim)]">
-                          Subagent: {d.subagentName} · {d.subagentCode}
-                        </p>
-                      )}
-                    </div>
-                    <AdminDriverApproveButton
-                      token={token}
-                      driverId={d.id}
-                      driverName={d.name}
-                      onApproved={() =>
-                        void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })
-                      }
-                    />
-                  </div>
-                  {d.suspended && (
-                    <div className="mt-2">
-                      <SuspendedPill />
-                    </div>
-                  )}
-                  <ContactButtons phone={d.phone} name={d.name} />
-                  <AdminDriverFullDetails driver={d} />
-                </li>
+            <ul className="mt-4 space-y-3">
+              {visibleDrivers.map((d) => (
+                <AdminDriverCard
+                  key={d.id}
+                  token={token}
+                  driver={d}
+                  subagents={data.subagents}
+                  profileHistory={data.profileHistory.filter((h) => h.driverId === d.id)}
+                  suspensionHistory={data.suspensionHistory.filter((h) => h.driverId === d.id)}
+                  onChanged={() => void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })}
+                />
               ))}
             </ul>
           )}
           <h3 className="mt-6 font-display text-lg font-extrabold text-[var(--text)]">
             Profile change requests
-            {data.profileRequests.filter((r) => r.status === "pending").length > 0
-              ? ` · ${data.profileRequests.filter((r) => r.status === "pending").length} pending`
-              : ""}
+            {pendingRequests.length > 0 ? ` · ${pendingRequests.length} pending` : ""}
           </h3>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            Drivers can&rsquo;t edit their own profile after sign-up — they send these
-            requests instead, from their Profile page or by asking in the Message Admin
-            chat. Apply a change with the profile editor on the driver&rsquo;s card
-            below, then mark the request done — marking done first warns you if the
-            record hasn&rsquo;t actually been changed yet.
+            Drivers can&rsquo;t edit their own profile after sign-up — they send these requests instead.
+            Apply a change with View details on the driver&rsquo;s card above, then mark the request done.
           </p>
           {data.profileRequests.length === 0 ? (
-            <p className="mt-2 text-sm text-[var(--dim)]">
-              No profile change requests yet — a driver&rsquo;s request appears here when
-              they send one from their Profile page or ask in the Message Admin chat.
-            </p>
+            <p className="mt-2 text-sm text-[var(--dim)]">No profile change requests yet.</p>
           ) : (
             <ul className="mt-3 space-y-3">
               {data.profileRequests.map((r) => (
                 <AdminProfileRequestCard key={r.id} token={token} request={r} />
-              ))}
-            </ul>
-          )}
-          <h3 className="mt-6 font-display text-lg font-extrabold text-[var(--text)]">All drivers</h3>
-          {data.drivers.length === 0 ? (
-            <p className="mt-3 text-sm text-[var(--dim)]">
-              No drivers have signed up yet. Drivers register from the Driver side&rsquo;s sign-up page.
-            </p>
-          ) : visibleDrivers.length === 0 ? (
-            <p className="mt-3 text-sm text-[var(--dim)]">
-              No drivers match your search or filter.
-            </p>
-          ) : (
-            <ul className="mt-4 space-y-3">
-              {visibleDrivers.map((d) => (
-                <li key={d.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-                  <div className="flex gap-3">
-                    <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--surface-alt)] font-display text-base font-extrabold text-[var(--accent-dark)]">
-                      {d.name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "?"}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <p className="min-w-0 flex-1 truncate font-display text-base font-extrabold text-[var(--text)]">{d.name}</p>
-                        <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-bold ${d.onDuty ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-neutral-100 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-300"}`}>
-                          <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${d.onDuty ? "bg-[var(--green)]" : "bg-neutral-400"}`} />
-                          {d.onDuty ? "On duty" : "Offline"}
-                        </span>
-                        <span className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-xs font-bold ${d.approved ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}`}>
-                          {d.approved ? "Approved" : "Waiting for approval"}
-                        </span>
-                        {d.suspended && <SuspendedPill />}
-                      </div>
-                      <p className="mt-0.5 text-sm text-[var(--dim)]">{d.phone}</p>
-                      <p className="text-sm text-[var(--dim)]">
-                        {vehicleNameFor(d.vehicle)} · {d.plate}
-                      </p>
-                      <p className="text-sm text-[var(--dim)]">
-                        {d.subagentName
-                          ? `Subagent: ${d.subagentName} · ${d.subagentCode}`
-                          : "No subagent"}
-                      </p>
-                      <p className="mt-1 text-xs text-[var(--dim)]">
-                        {d.deliveredJobs} completed job{d.deliveredJobs === 1 ? "" : "s"} · {sgd(d.payoutCents)} earned
-                      </p>
-                    </div>
-                  </div>
-                  <ContactButtons phone={d.phone} name={d.name} />
-                  <AdminDriverFullDetails driver={d} />
-                  <AdminDriverSubagentPicker
-                    token={token}
-                    driverId={d.id}
-                    currentSubagentId={d.subagentId}
-                    subagents={data.subagents}
-                    onSaved={() =>
-                      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })
-                    }
-                  />
-                  <DriverJobUnlockEditor
-                    savedUnlocked={d.jobTypesUnlocked}
-                    enabledNow={d.jobTypesEnabled}
-                    saveUnlocks={async (unlocked) =>
-                      await api.setDriverJobTypeUnlocks({ token, driverId: d.id, unlocked })
-                    }
-                    onSaved={() =>
-                      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })
-                    }
-                  />
-                  <AdminDriverProfileEditor token={token} driver={d} />
-                  <AdminDriverProfileHistory
-                    entries={data.profileHistory.filter((h) => h.driverId === d.id)}
-                  />
-                  <AdminDriverSuspensionControls
-                    token={token}
-                    driver={d}
-                    onChanged={() =>
-                      void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })
-                    }
-                  />
-                  <AdminDriverSuspensionHistory
-                    entries={data.suspensionHistory.filter((h) => h.driverId === d.id)}
-                  />
-                </li>
               ))}
             </ul>
           )}
