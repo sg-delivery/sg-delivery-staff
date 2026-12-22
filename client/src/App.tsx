@@ -11159,7 +11159,7 @@ function SubagentPage({
           </p>
           <AccountsFilterBar
             searchLabel="Search your drivers by name, phone or plate"
-            searchPlaceholder="Search name, phone, plate"
+            searchPlaceholder="🔍 Search name, phone, plate"
             searchValue={driverSearch}
             onSearchChange={setDriverSearch}
             pills={[
@@ -15537,6 +15537,15 @@ function AdminPage({
           <p className="mt-0.5 text-sm text-[var(--dim)]">
             {stats?.activeDrivers ?? 0} on duty now. New drivers stay Pending and can&rsquo;t take jobs until approved.
           </p>
+          <AccountsFilterBar
+            searchLabel="Search drivers by name, phone or plate"
+            searchPlaceholder="🔍 Search name, phone, plate"
+            searchValue={driverSearch}
+            onSearchChange={setDriverSearch}
+            pills={[]}
+            activePill={driverFilter}
+            onPillChange={setDriverFilter}
+          />
           <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Filter drivers by status">
             {([
               ["all", `Total ${driverCounts.total}`],
@@ -15562,15 +15571,6 @@ function AdminPage({
               Driver Settings
             </button>
           </div>
-          <AccountsFilterBar
-            searchLabel="Search drivers by name, phone or plate"
-            searchPlaceholder="Search name, phone, plate"
-            searchValue={driverSearch}
-            onSearchChange={setDriverSearch}
-            pills={[]}
-            activePill={driverFilter}
-            onPillChange={setDriverFilter}
-          />
           {data.drivers.length === 0 ? (
             <p className="mt-3 text-sm text-[var(--dim)]">No drivers have signed up yet. Drivers register from the Driver side&rsquo;s sign-up page.</p>
           ) : visibleDrivers.length === 0 ? (
