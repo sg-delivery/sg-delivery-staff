@@ -8443,7 +8443,104 @@ function driverStatus(d: AdminDriver): "pending" | "approved" | "rejected" | "su
 function maskNric(nric: string): string {
   const t = (nric || "").trim();
   if (!t) return "Not recorded";
+  // The overview already sends the masked form (••••1234).
   return `Recorded ····${t.slice(-4)}`;
+}
+
+// Admin-only document viewer: fetches short-lived signed URLs (and the
+// full NRIC) only when the admin deliberately taps View documents.
+// Missing documents are shown honestly as Missing.
+function AdminDriverDocuments({ token, driver }: { token: string; driver: AdminDriver }) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [data, setData] = useState<any>(null);
+  const statuses = driver.documents ?? [];
+  const uploadedCount = statuses.filter((x: any) => x.uploaded).length;
+  const missing = statuses.filter((x: any) => !x.uploaded).map((x: any) => x.label);
+  async function toggle() {
+    if (open) { setOpen(false); return; }
+    setOpen(true);
+    if (data) return;
+    setLoading(true);
+    setError("");
+    try {
+      setData(await api.adminDriverDocuments({ token, driverId: driver.id }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load the documents.");
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-semibold text-[var(--text)]">
+          Documents {uploadedCount}/{statuses.length || 8} uploaded
+          {missing.length > 0 && (
+            <span className="font-normal text-[var(--dim)]"> · Missing: {missing.join(", ")}</span>
+          )}
+        </p>
+        <button
+          type="button"
+          onClick={() => void toggle()}
+          aria-expanded={open}
+          aria-label={`${open ? "Hide" : "View"} documents for ${driver.name}`}
+          className="shrink-0 rounded-full bg-neutral-800 px-4 py-1.5 font-display text-sm font-extrabold text-white dark:bg-neutral-700"
+        >
+          {open ? "Hide documents" : "View documents"}
+        </button>
+      </div>
+      {open && (
+        <div className="mt-3">
+          {loading && <p className="text-sm text-[var(--dim)]">Loading documents…</p>}
+          {error && (
+            <p role="alert" className="rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
+          )}
+          {data?.setupRequired && (
+            <p className="rounded-[var(--radius)] bg-amber-50 px-3 py-2.5 text-sm font-medium text-amber-800 dark:bg-amber-950 dark:text-amber-200">
+              Document storage is not set up yet — run supabase-schema-delivery-driver-documents.sql once in Supabase, then drivers can upload from sign-up / Profile.
+            </p>
+          )}
+          {data && (
+            <>
+              <p className="text-sm text-[var(--text)]">
+                NRIC / ID (full, admin only): <span className="font-semibold">{data.nricFull || "Not recorded"}</span>
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+                {data.documents.map((doc: any) => (
+                  <div key={doc.type} className="rounded-xl border border-[var(--border)] p-2">
+                    <p className="text-xs font-semibold text-[var(--text)]">{doc.label}</p>
+                    {doc.uploaded && doc.url ? (
+                      doc.mimeType === "application/pdf" ? (
+                        <a href={doc.url} target="_blank" rel="noreferrer" className="mt-2 flex h-28 items-center justify-center rounded-lg bg-neutral-100 text-sm font-bold text-[var(--accent)] dark:bg-neutral-800">
+                          Open PDF
+                        </a>
+                      ) : (
+                        <a href={doc.url} target="_blank" rel="noreferrer">
+                          <img src={doc.url} alt={`${doc.label} for ${driver.name}`} className="mt-2 h-28 w-full rounded-lg object-cover" loading="lazy" />
+                        </a>
+                      )
+                    ) : (
+                      <div className="mt-2 flex h-28 items-center justify-center rounded-lg bg-neutral-100 text-sm font-semibold text-[var(--dim)] dark:bg-neutral-800">
+                        Missing
+                      </div>
+                    )}
+                    <p className="mt-1.5 text-xs text-[var(--dim)]">
+                      {doc.uploaded
+                        ? `Uploaded${doc.uploadedAt ? ` ${fmtAdminDate(doc.uploadedAt)}` : ""} · tap to enlarge`
+                        : "Not uploaded yet"}
+                    </p>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-[var(--dim)]">Links expire in 10 minutes. Close and reopen to refresh them.</p>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 function AdminDriverCard({
   token,
@@ -8513,7 +8610,7 @@ function AdminDriverCard({
         {d.subagentName ? ` · Subagent: ${d.subagentName} · ${d.subagentCode}` : " · No subagent"}
       </p>
       <p className="mt-0.5 text-xs text-[var(--dim)]">
-        {d.createdAt ? `Signed up ${fmtAdminDate(d.createdAt)} · ` : ""}Documents/record {recorded}/{docs.length} recorded · {d.deliveredJobs} completed job{d.deliveredJobs === 1 ? "" : "s"} · {sgd(d.payoutCents)} earned
+        {d.createdAt ? `Signed up ${fmtAdminDate(d.createdAt)} · ` : ""}Record {recorded}/{docs.length} · Documents {(d.documents ?? []).filter((x: any) => x.uploaded).length}/{(d.documents ?? []).length || 8} uploaded · {d.deliveredJobs} completed job{d.deliveredJobs === 1 ? "" : "s"} · {sgd(d.payoutCents)} earned
       </p>
       <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-3">
         {docs.map((x) => (
@@ -8523,6 +8620,7 @@ function AdminDriverCard({
           </div>
         ))}
       </dl>
+      <AdminDriverDocuments token={token} driver={d} />
       <ContactButtons phone={d.phone} name={d.name} />
       {error && (
         <p role="alert" className="mt-2 rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
