@@ -11429,6 +11429,7 @@ function SubagentPage({
                     </p>
                     <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents))}</p>
                   </div>
+                  <OrderParcelDetails order={o} />
                   <OrderItemPhotos orderId={o.id} pickupPhotoUrl={o.pickupPhotoUrl} deliveryPhotoUrl={o.deliveryPhotoUrl} />
                 </li>
               ))}
@@ -12084,6 +12085,21 @@ function OrderErpCharges({ order }: { order: AdminOrder }) {
         </p>
       )}
     </div>
+  );
+}
+
+
+function OrderParcelDetails({ order: o }: { order: { itemType?: string; itemLengthCm?: number | null; itemWidthCm?: number | null; itemHeightCm?: number | null; itemWeightKg?: number | null; pickupWindowStart?: string | null; pickupWindowEnd?: string | null; deliveryWindowStart?: string | null; deliveryWindowEnd?: string | null } }) {
+  const dims = [o.itemLengthCm, o.itemWidthCm, o.itemHeightCm];
+  const size = dims.every((v) => v != null) ? `${dims.join(" × ")} cm (L×W×H)` : dims.some((v) => v != null) ? dims.map((v, i) => v != null ? `${["L","W","H"][i]} ${v} cm` : "").filter(Boolean).join(" · ") : "";
+  const win = (a?: string | null, b?: string | null) => a && b ? `${fmtAdminDate(a)} – ${fmtAdminDate(b)}` : "";
+  const pickupWindow = win(o.pickupWindowStart, o.pickupWindowEnd);
+  const deliveryWindow = win(o.deliveryWindowStart, o.deliveryWindowEnd);
+  if (!size && o.itemWeightKg == null && !pickupWindow && !deliveryWindow) return null;
+  return (
+    <p className="mt-1 text-sm text-[var(--dim)]">
+      {[o.itemType && o.itemType !== "Parcel" ? o.itemType : "", size, o.itemWeightKg != null ? `max ${o.itemWeightKg}kg` : "", pickupWindow ? `Pickup ${pickupWindow}` : "", deliveryWindow ? `Delivery ${deliveryWindow}` : ""].filter(Boolean).join(" · ")}
+    </p>
   );
 }
 
@@ -15679,6 +15695,7 @@ function AdminPage({
                       )}
                     </div>
                   </div>
+                  <OrderParcelDetails order={o} />
                   <OrderErpCharges order={o} />
                   <OrderItemPhotos orderId={o.id} pickupPhotoUrl={o.pickupPhotoUrl} deliveryPhotoUrl={o.deliveryPhotoUrl} />
                   {o.status !== "delivered" && o.status !== "cancelled" && (
