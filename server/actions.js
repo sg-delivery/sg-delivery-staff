@@ -37,6 +37,7 @@ var import_supabase = require("./supabase");
 var import_inference = require("./inference");
 var localstore = require("./localstore");
 const VEHICLES = {
+  ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
   car: { baseCents: 1300, perKmCents: 85 },
   mpv: { baseCents: 1800, perKmCents: 100 },
@@ -439,6 +440,7 @@ const quoteResponse = import_space_sdk.z.object({
 });
 const VEHICLE_KEYS = Object.keys(VEHICLES);
 const VEHICLE_NAME_TO_KEY = {
+  "E-bike": "ebike",
   Courier: "motorcycle",
   Car: "car",
   MPV: "mpv",
@@ -1851,6 +1853,9 @@ const adminOverviewResponse = import_space_sdk.z.object({
       // from the Drivers tab (delivery_drivers.approved).
       approved: import_space_sdk.z.boolean(),
       rejected: import_space_sdk.z.boolean(),
+      // Email OTP (2026-12-24): false only for a new driver who has
+      // not verified yet; missing column / grandfathered reads true.
+      emailVerified: import_space_sdk.z.boolean(),
       createdAt: import_space_sdk.z.string().nullable(),
       // Suspension state (delivery_drivers.suspended / suspended_reason
       // / suspended_at, set by the admin-only suspend / reinstate
@@ -2232,6 +2237,7 @@ async function adminParticipantDetail(sb, role, participantId) {
   }
 }
 const AI_VEHICLE_NAMES = {
+  ebike: "E-bike (small parcel only)",
   motorcycle: "Courier (motorcycle)",
   car: "Car",
   mpv: "MPV",
@@ -3117,25 +3123,14 @@ const Actions = {
     }
   }),
   resetCustomerPassword: (0, import_space_sdk.defineAction)({
-    description: "Resets a customer's password using the phone number or email address registered on their Supabase account and a new password, so they can log in with the new password afterwards.",
+    description: "DISABLED 2026-12-23: direct password reset (login id + new password, no proof of ownership) was removed because anyone who knew the login id could take over the account. Use requestPasswordReset / completePasswordReset — the single-use link emailed to the registered email.",
     request: import_space_sdk.z.object({
       loginId: import_space_sdk.z.string().trim().min(1, "Enter the phone number or email on your account.").max(120),
       newPassword: import_space_sdk.z.string().min(6, "Use a password of at least 6 characters.").max(100)
     }),
     response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
     async handler(ctx, args) {
-      const sb = await (0, import_supabase.requireSupabase)(ctx);
-      const row = await findCustomerByLoginId(sb, args.loginId);
-      if (!row) {
-        throw new Error(
-          "No customer account uses that phone number or email. Check it, or sign up as a new customer."
-        );
-      }
-      await sb.update("delivery_customers", `id=eq.${row.id}`, {
-        password_hash: await hashCustomerPassword(row.phone, args.newPassword)
-      });
-      ctx.invalidateQueries();
-      return { ok: true };
+      throw new Error("Password reset now works by email link. Tap Forgot password and use the link sent to your registered email.");
     }
   }),
   logoutCustomer: (0, import_space_sdk.defineAction)({
@@ -3564,26 +3559,14 @@ const Actions = {
     }
   }),
   resetDriverPassword: (0, import_space_sdk.defineAction)({
-    description: "Resets a driver's password using their registered phone number and a new password, so they can log in with the new password afterwards.",
+    description: "DISABLED 2026-12-23: direct password reset (login id + new password, no proof of ownership) was removed because anyone who knew the login id could take over the account. Use requestPasswordReset / completePasswordReset — the single-use link emailed to the registered email.",
     request: import_space_sdk.z.object({
       phone: import_space_sdk.z.string().trim().min(1, "Enter your registered phone number.").max(30),
       newPassword: import_space_sdk.z.string().min(6, "Use a password of at least 6 characters.").max(100)
     }),
     response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
     async handler(ctx, args) {
-      const sb = await (0, import_supabase.requireSupabase)(ctx);
-      const phone = normalizePhone(args.phone);
-      const row = await fetchDriverByPhone(sb, phone);
-      if (!row) {
-        throw new Error(
-          "No driver account uses that phone number. Check the number, or sign up as a new driver."
-        );
-      }
-      await sb.update("delivery_drivers", `id=eq.${row.id}`, {
-        password_hash: await hashPassword(phone, args.newPassword)
-      });
-      ctx.invalidateQueries();
-      return { ok: true };
+      throw new Error("Password reset now works by email link. Tap Forgot password and use the link sent to your registered email.");
     }
   }),
   setDriverDuty: (0, import_space_sdk.defineAction)({
@@ -4151,29 +4134,14 @@ const Actions = {
     }
   }),
   resetSubagentPassword: (0, import_space_sdk.defineAction)({
-    description: "Resets a subagent's password using the username or the email address on their account and a new password, so they can log in with either one and the new password afterwards.",
+    description: "DISABLED 2026-12-23: direct password reset (login id + new password, no proof of ownership) was removed because anyone who knew the login id could take over the account. Use requestPasswordReset / completePasswordReset — the single-use link emailed to the registered email.",
     request: import_space_sdk.z.object({
       loginId: import_space_sdk.z.string().trim().min(1, "Enter your username or email address.").max(120),
       newPassword: import_space_sdk.z.string().min(6, "Use a password of at least 6 characters.").max(100)
     }),
     response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
     async handler(ctx, args) {
-      const sb = await (0, import_supabase.requireSupabase)(ctx);
-      const all = await sb.select(
-        "delivery_subagents",
-        "order=id.asc&limit=1000"
-      );
-      const row = findSubagentByLoginId(all, args.loginId);
-      if (!row) {
-        throw new Error(
-          "No subagent account uses that username or email. Check it, or sign up as a new subagent."
-        );
-      }
-      await sb.update("delivery_subagents", `id=eq.${row.id}`, {
-        password_hash: await hashSubagentPassword(row.username, args.newPassword)
-      });
-      ctx.invalidateQueries();
-      return { ok: true };
+      throw new Error("Password reset now works by email link. Tap Forgot password and use the link sent to your registered email.");
     }
   }),
   logoutSubagent: (0, import_space_sdk.defineAction)({
@@ -4588,28 +4556,14 @@ const Actions = {
     }
   }),
   resetAdminPassword: (0, import_space_sdk.defineAction)({
-    description: "Resets an SGDELIVERY admin password from the Admin login page's 'Forgot password?' screen: the admin login id (the username, or the email address the admin account uses as its username) plus a new password. The login id must match an admin account exactly (case-insensitive), like the login, and only that account's password is reset; afterwards that admin logs in with the new password.",
+    description: "DISABLED 2026-12-23: direct password reset (login id + new password, no proof of ownership) was removed because anyone who knew the login id could take over the account. Use requestPasswordReset / completePasswordReset — the single-use link emailed to the registered email.",
     request: import_space_sdk.z.object({
       loginId: import_space_sdk.z.string().trim().min(1, "Enter the admin username or email address.").max(120),
       newPassword: import_space_sdk.z.string().min(6, "Use a password of at least 6 characters.").max(100)
     }),
     response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
     async handler(ctx, args) {
-      const sb = await (0, import_supabase.requireSupabase)(ctx);
-      const rows = await fetchAdminAccounts(sb);
-      if (rows.length === 0) {
-        throw new Error("No admin account has been set up yet \u2014 create one first.");
-      }
-      const loginId = args.loginId.trim().toLowerCase();
-      const row = rows.find((r) => r.username.toLowerCase() === loginId);
-      if (!row) {
-        throw new Error("That username or email doesn't match an admin account.");
-      }
-      await sb.update("delivery_admins", `id=eq.${row.id}`, {
-        password_hash: await hashAdminPassword(row.username, args.newPassword)
-      });
-      ctx.invalidateQueries();
-      return { ok: true };
+      throw new Error("Password reset now works by email link. Tap Forgot password and use the link sent to your registered email.");
     }
   }),
   updateAdminCredentials: (0, import_space_sdk.defineAction)({
@@ -4927,6 +4881,7 @@ const Actions = {
           onDuty: d.on_duty === true || d.on_duty === 1,
           approved: d.approved === true || d.approved === 1,
           rejected: d.rejected === true || d.rejected === 1,
+          emailVerified: !("email_verified_at" in d) || Boolean(d.email_verified_at),
           createdAt: d.created_at ?? null,
           // Suspension: a missing column (SQL not run yet) reads as
           // not suspended, so the overview never breaks over it.
