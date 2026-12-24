@@ -57,6 +57,7 @@ function composeUnit(level: string, unitNo: string): string {
 }
 
 const VEHICLES = [
+  { key: "ebike", name: "E-bike", desc: "Small parcel only", capacity: "Small parcel only", base: "$8.00", img: vehicleMotorcycleImg },
   { key: "motorcycle", name: "Courier", desc: "Documents, food & small parcels", capacity: "Up to 10 kg", base: "$8.00", img: vehicleMotorcycleImg },
   { key: "car", name: "Car", desc: "Boxes, groceries & medium items", capacity: "Up to 20 kg", base: "$13.00", img: vehicleCarImg },
   { key: "mpv", name: "MPV", desc: "Bigger loads than a car, still under 25 kg", capacity: "Weight < 25 kg", base: "$18.00", img: vehicleMpvImg },
@@ -1913,8 +1914,93 @@ function DriverAdminChat({
 type Page = "home" | "customer" | "customer-login" | "driver" | "subagent" | "admin";
 type CustomerTab = "book" | "orders";
 
+
+// Public password-reset page (2026-12-23): opened from the emailed
+// single-use link (/reset-password?token=...&role=...). Works for
+// customer / driver / subagent / admin — the role is bound to the
+// token server-side. On success every session for the account has
+// been revoked server-side, so saved local sessions are cleared and
+// the app reloads to the sign-in page.
+function ResetPasswordPage({ token }: { token: string }) {
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [error, setError] = useState("");
+  const [done, setDone] = useState(false);
+  const complete = useMutation({
+    mutationFn: async () => await api.completePasswordReset({ token, newPassword }),
+    onSuccess: () => { setError(""); setDone(true); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Could not reset your password. Please request a new link."),
+  });
+  function submit() {
+    if (newPassword.length < 6) { setError("Use a new password of at least 6 characters."); return; }
+    if (newPassword !== confirmPassword) { setError("The two passwords do not match."); return; }
+    setError("");
+    complete.mutate();
+  }
+  function goLogin() {
+    try {
+      for (const k of ["admin-session", "subagent-session", "customer-session", "driver-account", "driver-session-token"]) {
+        localStorage.removeItem(k);
+      }
+    } catch { /* ignore */ }
+    window.location.href = "/";
+  }
+  const errorCls = "rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300";
+  return (
+    <div className="signin-sky fixed inset-0 flex flex-col overflow-y-auto">
+      <main className="mx-auto w-full max-w-md px-4 pt-10 pb-10">
+        <section aria-label="Choose a new password" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h1 className="font-display text-2xl font-extrabold text-[var(--text)]">Choose a new password</h1>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            This link can be used once. After resetting, you will be signed out
+            everywhere and can log in with your new password.
+          </p>
+          {done ? (
+            <div className="mt-4 space-y-3">
+              <p className="rounded-[var(--radius)] bg-emerald-50 px-3 py-2.5 text-sm font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200">
+                Your password has been reset. Please log in with your new password.
+              </p>
+              <button type="button" onClick={goLogin} className="w-full rounded-full bg-[var(--accent)] py-3 font-display text-base font-extrabold text-white">
+                Go to log in
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3">
+              <RecordField id="reset-new-password" label="New password">
+                <input id="reset-new-password" type="password" className={recordInputCls} autoComplete="new-password" placeholder="At least 6 characters" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
+              </RecordField>
+              <RecordField id="reset-confirm-password" label="Confirm new password">
+                <input id="reset-confirm-password" type="password" className={recordInputCls} autoComplete="new-password" placeholder="Type it again" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+              </RecordField>
+              {error && <p role="alert" className={errorCls}>{error}</p>}
+              <button type="button" onClick={submit} disabled={complete.isPending} className="w-full rounded-full bg-[var(--accent)] py-3 font-display text-base font-extrabold text-white disabled:opacity-60">
+                {complete.isPending ? "Resetting…" : "Reset password"}
+              </button>
+              <button type="button" onClick={goLogin} className="w-full py-2 text-sm font-semibold text-[var(--accent-dark)]">
+                Back to log in
+              </button>
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
+
 export function App() {
   const queryClient = useQueryClient();
+  // Emailed password-reset link: capture the token once and strip it
+  // from the address bar/history immediately.
+  const [resetPageToken] = useState<string | null>(() => {
+    try {
+      if (window.location.pathname !== "/reset-password") return null;
+      const t = new URLSearchParams(window.location.search).get("token") || "";
+      window.history.replaceState({}, "", "/");
+      return t;
+    } catch {
+      return null;
+    }
+  });
   // This is the STAFF app of the three-app split: Subagent and Admin
   // together on one page, and nothing else — no customer booking pages
   // and no driver pages live here (they are the other two apps). Every
@@ -2639,6 +2725,10 @@ export function App() {
   // Not connected yet: until the admin saves the Supabase Publishable
   // key, there is nowhere for the app to load or save its data, so the
   // only honest screen is the setup notice with the key form.
+  if (resetPageToken !== null) {
+    return <ResetPasswordPage token={resetPageToken} />;
+  }
+
   if (supabaseSettings.isPending) {
     return (
       <div className="flex h-dvh flex-col overflow-hidden bg-[var(--bg)]">
@@ -6869,17 +6959,16 @@ function CustomerAuth({
     register.mutate();
   }
 
-  // Password reset — registered phone number or email + a new password.
+  // Password reset — email a single-use reset link (2026-12-23).
   const [resetLoginId, setResetLoginId] = useState("");
-  const [resetPassword, setResetPassword] = useState("");
   const [resetError, setResetError] = useState("");
   const reset = useMutation({
     mutationFn: async () =>
-      await api.resetCustomerPassword({ loginId: resetLoginId, newPassword: resetPassword }),
+      await api.requestPasswordReset({ role: "customer", loginId: resetLoginId }),
     onSuccess: () => {
       setResetError("");
       setLoginId(resetLoginId);
-      setNotice("Your password has been reset — log in with your new password.");
+      setNotice("If an account matches, we have emailed a password reset link. Please check your email (including spam). The link expires in 30 minutes.");
       setView("login");
     },
     onError: (e) => setResetError(e instanceof Error ? e.message : "Could not reset your password. Please try again."),
@@ -6887,10 +6976,6 @@ function CustomerAuth({
   function submitReset() {
     if (!resetLoginId.trim()) {
       setResetError("Enter the phone number or email on your customer account.");
-      return;
-    }
-    if (resetPassword.length < 6) {
-      setResetError("Use a new password of at least 6 characters.");
       return;
     }
     setResetError("");
@@ -7031,15 +7116,12 @@ function CustomerAuth({
           </button>
           <h1 className="mt-2 font-display text-2xl font-extrabold text-[var(--text)]">Reset your password</h1>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            Enter the phone number or email address on your customer account and choose a new
-            password. You&rsquo;ll log in with the new password afterwards.
+            Enter the phone number or email address on your customer account. We will email a
+            reset link to the email address on your account.
           </p>
           <div className="mt-4 space-y-3">
             <RecordField id="customer-reset-id" label="Registered phone number or email">
-              <input {...FIELDS.resetCustomerPassword.loginId} id="customer-reset-id" className={recordInputCls} autoComplete="username" placeholder="Your registered phone number or email" value={resetLoginId} onChange={(e) => setResetLoginId(e.target.value)} />
-            </RecordField>
-            <RecordField id="customer-reset-password" label="New password">
-              <input {...FIELDS.resetCustomerPassword.newPassword} id="customer-reset-password" type="password" className={recordInputCls} autoComplete="new-password" placeholder="At least 6 characters" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+              <input id="customer-reset-id" className={recordInputCls} autoComplete="username" placeholder="Your registered phone number or email" value={resetLoginId} onChange={(e) => setResetLoginId(e.target.value)} />
             </RecordField>
           </div>
           {resetError && (
@@ -7051,7 +7133,7 @@ function CustomerAuth({
             disabled={reset.isPending}
             className="mt-4 w-full rounded-full bg-[var(--accent)] py-3 font-display text-base font-extrabold text-white disabled:opacity-60"
           >
-            {reset.isPending ? "Resetting…" : "Reset password"}
+            {reset.isPending ? "Sending…" : "Email me a reset link"}
           </button>
           <p className="mt-3 text-sm text-[var(--dim)]">
             No account yet?{" "}
@@ -7468,28 +7550,23 @@ function DriverAuth({
     register.mutate();
   }
 
-  // Password reset — registered phone number + a new password.
+  // Password reset — email a single-use reset link (2026-12-23).
   const [resetPhone, setResetPhone] = useState("");
-  const [resetPassword, setResetPassword] = useState("");
   const [resetError, setResetError] = useState("");
   const reset = useMutation({
     mutationFn: async () =>
-      await api.resetDriverPassword({ phone: resetPhone, newPassword: resetPassword }),
+      await api.requestPasswordReset({ role: "driver", loginId: resetPhone }),
     onSuccess: () => {
       setResetError("");
       setLoginId(resetPhone);
-      setNotice("Your password has been reset — log in with your new password.");
+      setNotice("If an account matches, we have emailed a password reset link. Please check your email (including spam). The link expires in 30 minutes.");
       setView("login");
     },
     onError: (e) => setResetError(e instanceof Error ? e.message : "Could not reset your password. Please try again."),
   });
   function submitReset() {
     if (!resetPhone.trim()) {
-      setResetError("Enter the phone number on your driver account.");
-      return;
-    }
-    if (resetPassword.length < 6) {
-      setResetError("Use a new password of at least 6 characters.");
+      setResetError("Enter the phone number or email on your driver account.");
       return;
     }
     setResetError("");
@@ -7639,15 +7716,12 @@ function DriverAuth({
           </button>
           <h1 className="mt-2 font-display text-2xl font-extrabold text-[var(--text)]">Reset your password</h1>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            Enter the phone number on your driver account and choose a new password. You&rsquo;ll
-            log in with the new password afterwards.
+            Enter the phone number or email address on your driver account. We will email a reset
+            link to the email address on your account.
           </p>
           <div className="mt-4 space-y-3">
-            <RecordField id="reset-phone" label="Registered phone number">
-              <input {...FIELDS.resetDriverPassword.phone} id="reset-phone" type="tel" className={recordInputCls} autoComplete="tel" placeholder="Your registered phone number" value={resetPhone} onChange={(e) => setResetPhone(e.target.value)} />
-            </RecordField>
-            <RecordField id="reset-password" label="New password">
-              <input {...FIELDS.resetDriverPassword.newPassword} id="reset-password" type="password" className={recordInputCls} autoComplete="new-password" placeholder="At least 6 characters" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+            <RecordField id="reset-phone" label="Registered phone number or email">
+              <input id="reset-phone" type="tel" className={recordInputCls} autoComplete="tel" placeholder="Your registered phone number or email" value={resetPhone} onChange={(e) => setResetPhone(e.target.value)} />
             </RecordField>
           </div>
           {resetError && (
@@ -7659,7 +7733,7 @@ function DriverAuth({
             disabled={reset.isPending}
             className="mt-4 w-full rounded-full bg-[var(--accent)] py-3 font-display text-base font-extrabold text-white disabled:opacity-60"
           >
-            {reset.isPending ? "Resetting…" : "Reset password"}
+            {reset.isPending ? "Sending…" : "Email me a reset link"}
           </button>
           <p className="mt-3 text-sm text-[var(--dim)]">
             No account yet?{" "}
@@ -8659,6 +8733,9 @@ function AdminDriverCard({
         </span>
         <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.nric ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>
           {d.nric ? "Identity recorded" : "Identity not recorded"}
+        </span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.emailVerified !== false ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>
+          {d.emailVerified !== false ? "Email verified" : "Email not verified"}
         </span>
       </div>
       <p className="mt-1.5 text-sm text-[var(--dim)]">
@@ -10579,17 +10656,16 @@ function SubagentAuth({
     register.mutate();
   }
 
-  // Password reset — username or email + a new password, like the login.
+  // Password reset — email a single-use reset link (2026-12-23).
   const [resetUsername, setResetUsername] = useState("");
-  const [resetPassword, setResetPassword] = useState("");
   const [resetError, setResetError] = useState("");
   const reset = useMutation({
     mutationFn: async () =>
-      await api.resetSubagentPassword({ loginId: resetUsername, newPassword: resetPassword }),
+      await api.requestPasswordReset({ role: "subagent", loginId: resetUsername }),
     onSuccess: () => {
       setResetError("");
       setLoginUsername(resetUsername);
-      setNotice("Your password has been reset — log in with your new password.");
+      setNotice("If an account matches, we have emailed a password reset link. Please check your email (including spam). The link expires in 30 minutes.");
       setView("login");
     },
     onError: (e) => setResetError(e instanceof Error ? e.message : "Could not reset your password. Please try again."),
@@ -10597,10 +10673,6 @@ function SubagentAuth({
   function submitReset() {
     if (!resetUsername.trim()) {
       setResetError("Enter the username or email address on your subagent account.");
-      return;
-    }
-    if (resetPassword.length < 6) {
-      setResetError("Use a new password of at least 6 characters.");
       return;
     }
     setResetError("");
@@ -10758,15 +10830,12 @@ function SubagentAuth({
           </button>
           <h1 className="mt-1.5 font-display text-xl font-extrabold text-[var(--text)]">Reset your password</h1>
           <p className="mt-1 text-sm text-[var(--dim)]">
-            Enter the username or email address on your subagent account and choose a new
-            password. You&rsquo;ll log in with the new password afterwards.
+            Enter the username or email address on your subagent account. We will email a reset
+            link to the email address on your account.
           </p>
           <div className="mt-3 space-y-2.5">
             <RecordField big id="subagent-reset-username" label="Username or email">
-              <input {...FIELDS.resetSubagentPassword.loginId} id="subagent-reset-username" className={loginInputCls} autoComplete="username" placeholder="Your username or email" value={resetUsername} onChange={(e) => setResetUsername(e.target.value)} />
-            </RecordField>
-            <RecordField big id="subagent-reset-password" label="New password">
-              <input {...FIELDS.resetSubagentPassword.newPassword} id="subagent-reset-password" type="password" className={loginInputCls} autoComplete="new-password" placeholder="At least 6 characters" value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} />
+              <input id="subagent-reset-username" className={loginInputCls} autoComplete="username" placeholder="Your username or email" value={resetUsername} onChange={(e) => setResetUsername(e.target.value)} />
             </RecordField>
           </div>
           {resetError && (
@@ -10778,7 +10847,7 @@ function SubagentAuth({
             disabled={reset.isPending}
             className={`mt-3 ${loginButtonCls}`}
           >
-            {reset.isPending ? "Resetting…" : "Reset password"}
+            {reset.isPending ? "Sending…" : "Email me a reset link"}
           </button>
           <p className="mt-3 text-sm text-[var(--dim)]">
             No account yet?{" "}
@@ -14130,22 +14199,20 @@ function AdminAuth({
     if (configured) login.mutate();
     else setup.mutate();
   }
-  // Password reset — admin username + a new password, like the other
+  // Password reset — email a single-use reset link, like the other
   // logins' resets. Shown from the "Forgot password?" link under Log in.
   const [view, setView] = useState<"login" | "forgot">("login");
   useEffect(() => {
     onViewChange?.(false);
   }, [view, onViewChange]);
   const [notice, setNotice] = useState("");
-  const [resetPasswordValue, setResetPasswordValue] = useState("");
   const [resetError, setResetError] = useState("");
   const reset = useMutation({
     mutationFn: async () =>
-      await api.resetAdminPassword({ loginId: username, newPassword: resetPasswordValue }),
+      await api.requestPasswordReset({ role: "admin", loginId: username }),
     onSuccess: () => {
       setResetError("");
-      setResetPasswordValue("");
-      setNotice("Your admin password has been reset — log in with your new password.");
+      setNotice("If an account matches, we have emailed a password reset link. Please check your email (including spam). The link expires in 30 minutes.");
       setView("login");
     },
     onError: (e) =>
@@ -14154,10 +14221,6 @@ function AdminAuth({
   function submitReset() {
     if (!username.trim()) {
       setResetError("Enter the admin username or email address.");
-      return;
-    }
-    if (resetPasswordValue.length < 6) {
-      setResetError("Use a new password of at least 6 characters.");
       return;
     }
     setResetError("");
@@ -14189,16 +14252,12 @@ function AdminAuth({
             </button>
             <h2 className="mt-1.5 font-display text-xl font-extrabold text-[var(--text)]">Reset admin password</h2>
             <p className="mt-1 text-sm text-[var(--dim)]">
-              Enter the admin username or email address and choose a new password. You&rsquo;ll
-              log in with the new password afterwards. The username itself can be changed from
-              inside the Admin page, under Settings.
+              Enter the admin username or email address. We will email a reset link to that email
+              address. The username itself can be changed from inside the Admin page, under Settings.
             </p>
             <div className="mt-3 space-y-2.5">
               <RecordField big id="admin-reset-username" label="Admin username or email">
-                <input {...FIELDS.resetAdminPassword.loginId} id="admin-reset-username" className={loginInputCls} autoComplete="username" placeholder="Admin username or email" value={username} onChange={(e) => setUsername(e.target.value)} />
-              </RecordField>
-              <RecordField big id="admin-reset-password" label="New password">
-                <input {...FIELDS.resetAdminPassword.newPassword} id="admin-reset-password" type="password" className={loginInputCls} autoComplete="new-password" placeholder="At least 6 characters" value={resetPasswordValue} onChange={(e) => setResetPasswordValue(e.target.value)} />
+                <input id="admin-reset-username" className={loginInputCls} autoComplete="username" placeholder="Admin username or email" value={username} onChange={(e) => setUsername(e.target.value)} />
               </RecordField>
             </div>
             {resetError && (
@@ -14210,7 +14269,7 @@ function AdminAuth({
               disabled={reset.isPending}
               className={`mt-3 ${loginButtonCls}`}
             >
-              {reset.isPending ? "Resetting…" : "Reset password"}
+              {reset.isPending ? "Sending…" : "Email me a reset link"}
             </button>
           </>
         ) : configured ? (
@@ -14826,6 +14885,7 @@ function AdminWeekChart({ days }: { days: AdminOverview["last7Days"] }) {
 // page is read-only: pricing lives in the app's code, there is no
 // pricing table to edit.
 const ADMIN_VEHICLE_PRICING: { name: string; baseCents: number; perKmCents: number }[] = [
+  { name: "E-bike", baseCents: 800, perKmCents: 40 },
   { name: "Courier", baseCents: 800, perKmCents: 55 },
   { name: "Car", baseCents: 1300, perKmCents: 85 },
   { name: "MPV", baseCents: 1800, perKmCents: 100 },
