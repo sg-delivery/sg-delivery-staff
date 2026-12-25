@@ -77,7 +77,7 @@ function haversineKm(a, b) {
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * Math.PI / 180) * Math.cos(b.lat * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(s));
 }
-function quote(points, vehicle, addons, speed = "regular") {
+function quote(points, vehicle, addons, speed = "regular", promoCode = "") {
   let estimated = false;
   const resolved = points.map((p) => {
     if (p.lat == null || p.lng == null) {
@@ -101,7 +101,11 @@ function quote(points, vehicle, addons, speed = "regular") {
   const subtotalCents = baseFeeCents + distanceFeeCents + stopsFeeCents + addonsFeeCents;
   const multiplier = (SPEED_TIERS[speed] ?? SPEED_TIERS.regular).multiplier;
   const speedFeeCents = Math.round(subtotalCents * (multiplier - 1) / 10) * 10;
-  const totalCents = subtotalCents + speedFeeCents;
+  const fareCents = subtotalCents + speedFeeCents;
+  const promo = promoInfo(promoCode);
+  const discountCents = promo.valid ? Math.round(fareCents * 0.15) : 0;
+  const discountedFareCents = fareCents - discountCents;
+  const cardFeeCents = Math.round(discountedFareCents * 0.028) + 50;
   return {
     distanceKm,
     estimated,
@@ -110,7 +114,14 @@ function quote(points, vehicle, addons, speed = "regular") {
     stopsFeeCents,
     addonsFeeCents,
     speedFeeCents,
-    totalCents
+    fareCents,
+    discountCents,
+    discountedFareCents,
+    promoCode: promo.valid ? "NEWYEAR15" : "",
+    promoMessage: promo.message,
+    cardFeeCents,
+    totalCents: discountedFareCents,
+    totalCardCents: discountedFareCents + cardFeeCents
   };
 }
 const enc = encodeURIComponent;
@@ -198,6 +209,27 @@ function orderTotalCents(row) {
   if (typeof row.fare_cents === "number") return row.fare_cents;
   if (typeof row.price === "number") return Math.round(row.price * 100);
   return 0;
+}
+// NEWYEAR15 marker in existing vehicle_type text: promo15:<discountCents>.
+// fare_cents stays FULL fare (split base); price is discounted collect.
+function promoDiscountCents(row) {
+  const m = /^promo15:(\d+)$/.exec(String(row?.vehicle_type ?? ""));
+  return m ? Number(m[1]) : 0;
+}
+function promoInfo(code, now = new Date()) {
+  const c = String(code ?? "").trim().toUpperCase();
+  const t = now.getTime();
+  const start = Date.UTC(2026, 11, 27, 16, 0, 0);
+  const end = Date.UTC(2027, 0, 1, 16, 0, 0);
+  const requested = Boolean(c);
+  const valid = requested && c === "NEWYEAR15" && t >= start && t < end;
+  let message = "";
+  if (requested && !valid) {
+    if (c !== "NEWYEAR15") message = "Promotion code not valid. No discount applied.";
+    else if (t < start) message = "NEWYEAR15 starts Mon 28 Dec 2026. No discount applied.";
+    else message = "NEWYEAR15 expired on 1 Jan 2027. No discount applied.";
+  }
+  return { code: c, requested, valid, message };
 }
 function fareBreakdown(row, stopsCount) {
   const vehicleKey = row.vehicle ?? "car";
@@ -288,6 +320,10 @@ const orderSchema = import_space_sdk.z.object({
   speed: import_space_sdk.z.string(),
   speedFeeCents: import_space_sdk.z.number(),
   totalCents: import_space_sdk.z.number(),
+  discountCents: import_space_sdk.z.number(),
+  discountedFareCents: import_space_sdk.z.number(),
+  collectCents: import_space_sdk.z.number(),
+  promoCode: import_space_sdk.z.string(),
   // ERP pass-through: the gantry crossings recorded after pickup and
   // their total in cents, on top of totalCents (the fare). Both read
   // as empty / 0 until the ERP columns exist and a crossing is
@@ -376,6 +412,10 @@ async function toOrder(sb, row, numericId, location) {
     speed: row.delivery_speed ?? "regular",
     speedFeeCents: fees.speedFeeCents,
     totalCents: fees.totalCents,
+    discountCents: promoDiscountCents(row),
+    discountedFareCents: fees.totalCents - promoDiscountCents(row),
+    collectCents: payment === "card" ? 0 : fees.totalCents - promoDiscountCents(row),
+    promoCode: promoDiscountCents(row) > 0 ? "NEWYEAR15" : "",
     erpCharges,
     erpTotalCents,
     itemType: row.item_description ?? "Parcel",
@@ -426,7 +466,8 @@ const quoteRequest = import_space_sdk.z.object({
   dropoff: pointSchema,
   vehicle: import_space_sdk.z.string().min(1).max(20),
   addons: import_space_sdk.z.array(import_space_sdk.z.string().max(30)).max(6),
-  speed: import_space_sdk.z.enum(["regular", "priority", "pooling"]).default("regular")
+  speed: import_space_sdk.z.enum(["regular", "priority", "pooling"]).default("regular"),
+  promoCode: import_space_sdk.z.string().trim().max(30).default("")
 });
 const quoteResponse = import_space_sdk.z.object({
   distanceKm: import_space_sdk.z.number(),
@@ -436,7 +477,14 @@ const quoteResponse = import_space_sdk.z.object({
   stopsFeeCents: import_space_sdk.z.number(),
   addonsFeeCents: import_space_sdk.z.number(),
   speedFeeCents: import_space_sdk.z.number(),
-  totalCents: import_space_sdk.z.number()
+  fareCents: import_space_sdk.z.number(),
+  discountCents: import_space_sdk.z.number(),
+  discountedFareCents: import_space_sdk.z.number(),
+  promoCode: import_space_sdk.z.string(),
+  promoMessage: import_space_sdk.z.string(),
+  cardFeeCents: import_space_sdk.z.number(),
+  totalCents: import_space_sdk.z.number(),
+  totalCardCents: import_space_sdk.z.number()
 });
 const VEHICLE_KEYS = Object.keys(VEHICLES);
 const VEHICLE_NAME_TO_KEY = {
@@ -1221,7 +1269,18 @@ async function newPaymentRef(sb) {
   throw new Error("Could not record the card payment. Please try again.");
 }
 async function insertOrderRecord(sb, args, customer, payment) {
-  const q = quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed);
+  const q = quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed, args.promoCode ?? "");
+  if (args.promoCode && q.promoMessage && !args.promoSnapshot) throw new Error(q.promoMessage);
+  if (args.promoSnapshot && q.discountCents === 0 && args.promoCode) {
+    // Paid snapshot at promo boundary: discount was valid when HitPay started.
+    q.discountCents = Math.round(q.fareCents * 0.15);
+    q.discountedFareCents = q.fareCents - q.discountCents;
+    q.cardFeeCents = Math.round(q.discountedFareCents * 0.028) + 50;
+    q.totalCents = q.discountedFareCents;
+    q.totalCardCents = q.discountedFareCents + q.cardFeeCents;
+    q.promoCode = "NEWYEAR15";
+  }
+  const collectCents = args.paymentMethod === "Card" ? q.totalCardCents : q.totalCents;
   const pickupUnit = splitUnit(args.pickup.unit);
   const dropoffUnit = splitUnit(args.dropoff.unit);
   const scheduledIso = args.scheduleType === "later" && args.scheduledAt ? new Date(args.scheduledAt).toISOString() : null;
@@ -1252,8 +1311,9 @@ async function insertOrderRecord(sb, args, customer, payment) {
     vehicle: args.vehicle,
     delivery_speed: args.speed,
     distance_km: q.distanceKm,
-    fare_cents: q.totalCents,
-    price: q.totalCents / 100,
+    fare_cents: q.fareCents,
+    vehicle_type: q.discountCents > 0 ? `promo15:${q.discountCents}` : null,
+    price: collectCents / 100,
     payment_method: args.paymentMethod.toLowerCase(),
     payment_gateway: payment.gateway,
     payment_reference: payment.ref,
@@ -1265,7 +1325,7 @@ async function insertOrderRecord(sb, args, customer, payment) {
   const numbers = await orderNumberMap(sb);
   const numericId = numbers.get(inserted.id);
   if (numericId == null) throw new Error("Could not place the order. Please try again.");
-  return { id: numericId, totalCents: q.totalCents, distanceKm: q.distanceKm };
+  return { id: numericId, totalCents: collectCents, distanceKm: q.distanceKm };
 }
 const hitpayPendingSchema = import_space_sdk.z.object({
   booking: import_space_sdk.z.object({
@@ -1280,7 +1340,8 @@ const hitpayPendingSchema = import_space_sdk.z.object({
     recipientName: import_space_sdk.z.string().max(80),
     recipientPhone: import_space_sdk.z.string().max(30),
     scheduleType: import_space_sdk.z.enum(["now", "later"]),
-    scheduledAt: import_space_sdk.z.string().max(40).nullable()
+    scheduledAt: import_space_sdk.z.string().max(40).nullable(),
+    promoCode: import_space_sdk.z.string().max(30).default("")
   }),
   customerId: import_space_sdk.z.number().int().positive(),
   totalCents: import_space_sdk.z.number().int().positive(),
@@ -1641,6 +1702,8 @@ const customerOrderSchema = import_space_sdk.z.object({
   dropoffUnit: import_space_sdk.z.string(),
   vehicle: import_space_sdk.z.string(),
   totalCents: import_space_sdk.z.number(),
+  discountCents: import_space_sdk.z.number(),
+  promoCode: import_space_sdk.z.string(),
   status: import_space_sdk.z.string(),
   pickupPhotoUrl: import_space_sdk.z.string().nullable(),
   deliveryPhotoUrl: import_space_sdk.z.string().nullable()
@@ -1658,7 +1721,9 @@ async function customerOrderFromRow(sb, row, numericId) {
     dropoffAddress: row.dropoff_address ?? "",
     dropoffUnit: joinUnit(row.dropoff_level, row.dropoff_unit),
     vehicle: row.vehicle ?? "",
-    totalCents: orderTotalCents(row),
+    totalCents: orderTotalCents(row) - promoDiscountCents(row),
+    discountCents: promoDiscountCents(row),
+    promoCode: promoDiscountCents(row) > 0 ? "NEWYEAR15" : "",
     status: row.status,
     pickupPhotoUrl,
     deliveryPhotoUrl
@@ -1765,6 +1830,7 @@ const subagentOverviewResponse = import_space_sdk.z.object({
       orderId: import_space_sdk.z.number(),
       driverName: import_space_sdk.z.string(),
       totalCents: import_space_sdk.z.number(),
+      discountCents: import_space_sdk.z.number(),
       payoutCents: import_space_sdk.z.number(),
       shareCents: import_space_sdk.z.number(),
       deliveredAt: import_space_sdk.z.string().nullable()
@@ -2044,6 +2110,7 @@ const adminOverviewResponse = import_space_sdk.z.object({
       orderId: import_space_sdk.z.number(),
       driverName: import_space_sdk.z.string(),
       totalCents: import_space_sdk.z.number(),
+      discountCents: import_space_sdk.z.number(),
       feeCents: import_space_sdk.z.number(),
       payoutCents: import_space_sdk.z.number(),
       // The three-way split of the fare: the subagent's 5% of the fare
@@ -2803,7 +2870,7 @@ const Actions = {
     request: quoteRequest,
     response: quoteResponse,
     async handler(_ctx, args) {
-      return quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed);
+      return quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed, args.promoCode);
     }
   }),
   createOrder: (0, import_space_sdk.defineAction)({
@@ -2841,6 +2908,7 @@ const Actions = {
           recipientName: args.recipientName,
           recipientPhone: args.recipientPhone,
           paymentMethod: args.paymentMethod,
+          promoCode: args.promoCode,
           scheduleType: args.scheduleType,
           scheduledAt: args.scheduledAt
         },
@@ -2895,10 +2963,21 @@ const Actions = {
         throw new Error("Log in to pay by card.");
       }
       const customer = await requireCustomerSession(sb, args.customerToken);
-      const q = quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed);
+      const q = quote([args.pickup, ...args.stops, args.dropoff], args.vehicle, args.addons, args.speed, args.promoCode ?? "");
+  if (args.promoCode && q.promoMessage && !args.promoSnapshot) throw new Error(q.promoMessage);
+  if (args.promoSnapshot && q.discountCents === 0 && args.promoCode) {
+    // Paid snapshot at promo boundary: discount was valid when HitPay started.
+    q.discountCents = Math.round(q.fareCents * 0.15);
+    q.discountedFareCents = q.fareCents - q.discountCents;
+    q.cardFeeCents = Math.round(q.discountedFareCents * 0.028) + 50;
+    q.totalCents = q.discountedFareCents;
+    q.totalCardCents = q.discountedFareCents + q.cardFeeCents;
+    q.promoCode = "NEWYEAR15";
+  }
+  const collectCents = args.paymentMethod === "Card" ? q.totalCardCents : q.totalCents;
       const referenceNumber = await newPaymentRef(sb);
       const form = new URLSearchParams();
-      form.set("amount", (q.totalCents / 100).toFixed(2));
+      form.set("amount", (q.totalCardCents / 100).toFixed(2));
       form.set("currency", "SGD");
       form.append("payment_methods[]", "card");
       form.set("reference_number", referenceNumber);
@@ -2933,15 +3012,16 @@ const Actions = {
           recipientName: args.recipientName,
           recipientPhone: args.recipientPhone,
           scheduleType: args.scheduleType,
-          scheduledAt: args.scheduledAt
+          scheduledAt: args.scheduledAt,
+          promoCode: q.promoCode
         },
         customerId: customer.id,
-        totalCents: q.totalCents,
+        totalCents: q.totalCardCents,
         referenceNumber,
         createdAt: (/* @__PURE__ */ new Date()).toISOString()
       };
       await (0, import_supabase.setAppSetting)(ctx, hitpayPendingKey(paymentRequestId), JSON.stringify(pending));
-      return { paymentRequestId, checkoutUrl, totalCents: q.totalCents };
+      return { paymentRequestId, checkoutUrl, totalCents: q.totalCardCents };
     }
   }),
   completeHitPayPayment: (0, import_space_sdk.defineAction)({
@@ -3021,7 +3101,7 @@ const Actions = {
       }
       const placed = await insertOrderRecord(
         sb,
-        { ...pending.booking, paymentMethod: "Card" },
+        { ...pending.booking, paymentMethod: "Card", promoSnapshot: true },
         customer,
         {
           gateway: "HitPay",
@@ -4225,6 +4305,7 @@ const Actions = {
         orderId: numbers.get(r.id) ?? 0,
         driverName: r.driver_name ?? "",
         totalCents: orderTotalCents(r),
+        discountCents: promoDiscountCents(r),
         payoutCents: orderTotalCents(r) - platformFeeCents(orderTotalCents(r)),
         shareCents: subagentShareCents(orderTotalCents(r)),
         deliveredAt: r.delivered_at ?? r.updated_at ?? null
@@ -4302,7 +4383,7 @@ const Actions = {
         if (!entry.name && name) entry.name = name;
         if (!entry.phone && phone) entry.phone = phone;
         entry.orderCount += 1;
-        if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r);
+        if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r) - promoDiscountCents(r);
         entry.lastMs = Math.max(entry.lastMs, Date.parse(r.created_at));
         entry.orders.push(await customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
         customerByKey.set(key, entry);
@@ -4779,7 +4860,7 @@ const Actions = {
             month: "short"
           }).format(midday),
           orders: dayRows.length,
-          revenueCents: dayRows.filter((r) => r.status !== "cancelled").reduce((sum, r) => sum + orderTotalCents(r), 0)
+          revenueCents: dayRows.filter((r) => r.status !== "cancelled").reduce((sum, r) => sum + orderTotalCents(r) - promoDiscountCents(r), 0)
         };
       });
       const revenueTodayCents = last7Days[6]?.revenueCents ?? 0;
@@ -4793,7 +4874,7 @@ const Actions = {
         const payoutCents = totalCents - feeCents;
         const sub = subagentForOrder(r.driver_name, r.driver_plate);
         const shareCents = sub ? subagentShareCents(totalCents) : 0;
-        totalEarningsCents += feeCents;
+        totalEarningsCents += feeCents - promoDiscountCents(r);
         subagentSharesCents += shareCents;
         return {
           row: r,
@@ -4801,11 +4882,12 @@ const Actions = {
             orderId: numbers.get(r.id) ?? 0,
             driverName: r.driver_name ?? "",
             totalCents,
+            discountCents: promoDiscountCents(r),
             feeCents,
             payoutCents,
             subagentName: sub?.full_name ?? "",
             subagentShareCents: shareCents,
-            adminShareCents: feeCents - shareCents,
+            adminShareCents: feeCents - shareCents - promoDiscountCents(r),
             deliveredAt: r.delivered_at ?? r.updated_at ?? null
           }
         };
@@ -4968,7 +5050,7 @@ const Actions = {
         if (!entry.name && name) entry.name = name;
         if (!entry.phone && phone) entry.phone = phone;
         entry.orderCount += 1;
-        if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r);
+        if (r.status !== "cancelled") entry.totalSpentCents += orderTotalCents(r) - promoDiscountCents(r);
         entry.lastMs = Math.max(entry.lastMs, Date.parse(r.created_at));
         entry.orders.push(await customerOrderFromRow(sb, r, numbers.get(r.id) ?? 0));
         customerByKey.set(key, entry);
