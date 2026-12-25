@@ -2252,6 +2252,7 @@ export function App() {
   const [recipientName, setRecipientName] = useState("");
   const [recipientPhone, setRecipientPhone] = useState("");
   const [payment, setPayment] = useState<"Cash" | "Card" | "Wallet">("Cash");
+  const [promoCode, setPromoCode] = useState("");
   // HitPay card form fields, used only when Card is the payment method.
   // The full number and CVC are sent once for validation and never
   // stored — the order keeps the card's brand and last 4 digits only.
@@ -2481,9 +2482,9 @@ export function App() {
   const hitpayConnected = paymentGateway.data?.hitpayConnected ?? false;
 
   const quote = useQuery({
-    queryKey: ["quote", pickup, activeStops, dropoff, vehicle, addons, speed],
+    queryKey: ["quote", pickup, activeStops, dropoff, vehicle, addons, speed, promoCode],
     queryFn: () =>
-      api.getQuote({ pickup, stops: activeStops, dropoff, vehicle, addons, speed }),
+      api.getQuote({ pickup, stops: activeStops, dropoff, vehicle, addons, speed, promoCode: promoCode.trim() }),
     enabled: routeReady,
     staleTime: 10_000,
   });
@@ -2543,6 +2544,7 @@ export function App() {
         recipientName,
         recipientPhone,
         paymentMethod: payment,
+        promoCode: promoCode.trim(),
         cardName: payment === "Card" ? cardName : "",
         cardNumber: payment === "Card" ? cardNumber : "",
         cardExpiry: payment === "Card" ? cardExpiry : "",
@@ -2581,6 +2583,7 @@ export function App() {
         recipientName,
         recipientPhone,
         paymentMethod: "Card",
+        promoCode: promoCode.trim(),
         scheduleType,
         scheduledAt: scheduleType === "later" && scheduledAt ? new Date(scheduledAt).toISOString() : null,
         customerToken: customerSession?.token ?? "",
@@ -3244,8 +3247,9 @@ export function App() {
               <div className="mt-2 space-y-2" role="group" aria-label="Choose a delivery speed">
                 {SPEED_TIERS.map((t) => {
                   const on = speed === t.key;
-                  const subtotal = q ? q.totalCents - q.speedFeeCents : null;
-                  const price = subtotal != null ? subtotal + speedFeeFor(subtotal, t.multiplier) : null;
+                  const subtotal = q ? (q.fareCents ?? q.totalCents) - q.speedFeeCents : null;
+                  const fullPrice = subtotal != null ? subtotal + speedFeeFor(subtotal, t.multiplier) : null;
+                  const price = fullPrice != null && q && q.discountCents > 0 ? fullPrice - Math.round(fullPrice * 0.15) : fullPrice;
                   return (
                     <button
                       key={t.key}
@@ -3422,6 +3426,12 @@ export function App() {
               )}
             </section>
 
+            <section aria-label="Promotion code" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+              <label htmlFor="promo-code" className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">Promotion code</label>
+              <input id="promo-code" value={promoCode} onChange={(e) => setPromoCode(e.target.value.toUpperCase())} placeholder="NEWYEAR15" autoCapitalize="characters" className="mt-1.5 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base uppercase text-[var(--text)]" />
+              {q?.promoMessage && <p className="mt-1 text-sm font-semibold text-red-600">{q.promoMessage}</p>}
+              {q && q.discountCents > 0 && <p className="mt-1 text-sm font-semibold text-green-700">NEWYEAR15 applied: 15% off delivery fare.</p>}
+            </section>
             {/* Price breakdown */}
             {routeReady && q && (
               <section aria-label="Price breakdown" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
@@ -3441,9 +3451,15 @@ export function App() {
                       <dd className="font-semibold text-[var(--text)]">{q.speedFeeCents > 0 ? `+${money(q.speedFeeCents)}` : `−${money(-q.speedFeeCents)}`}</dd>
                     </div>
                   )}
+                  {q.discountCents > 0 && (
+                    <div className="flex justify-between text-green-700"><dt>NEWYEAR15 (-15%)</dt><dd className="font-semibold">-{money(q.discountCents)}</dd></div>
+                  )}
+                  {payment === "Card" && (
+                    <div className="flex justify-between"><dt className="text-[var(--dim)]">Card payment fee (2.8% + $0.50)</dt><dd className="font-semibold text-[var(--text)]">{money(q.cardFeeCents)}</dd></div>
+                  )}
                   <div className="flex justify-between border-t border-[var(--border)] pt-2">
                     <dt className="font-display font-extrabold text-[var(--text)]">Total (upfront)</dt>
-                    <dd className="font-display text-lg font-extrabold text-[var(--accent-dark)]">{money(q.totalCents)}</dd>
+                    <dd className="font-display text-lg font-extrabold text-[var(--accent-dark)]">{money(payment === "Card" ? q.totalCardCents : q.totalCents)}</dd>
                   </div>
                 </dl>
               </section>
@@ -3470,10 +3486,10 @@ export function App() {
                   : payment === "Card"
                     ? hitpayConnected
                       ? q
-                        ? `Pay ${money(q.totalCents)} · HitPay`
+                        ? `Pay ${money(q.totalCardCents)} · HitPay`
                         : "Pay · HitPay"
                       : q
-                        ? `Pay ${money(q.totalCents)} by card`
+                        ? `Pay ${money(q.totalCardCents)} by card`
                         : "Pay by card"
                     : q
                       ? `Place order · ${money(q.totalCents)}`
@@ -11644,7 +11660,7 @@ function SubagentPage({
                   </div>
                   <p className="mt-0.5 text-sm text-[var(--dim)]">Driver: {e.driverName || "—"}</p>
                   <p className="mt-1.5 text-sm text-[var(--text)]">
-                    Fare {money(e.totalCents)} · Driver payout{" "}
+                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · NEWYEAR15 -${money(e.discountCents)}` : ""} · Driver payout{" "}
                     <span className="font-semibold">{money(e.payoutCents)}</span>
                   </p>
                   <p className="mt-0.5 text-sm text-[var(--text)]">
@@ -12143,8 +12159,8 @@ function OrderErpCharges({ order }: { order: AdminOrder }) {
       </p>
       {order.paymentMethod === "Cash" && (
         <p className="mt-1 text-xs text-[var(--dim)]">
-          Collected in cash on delivery: fare {money(order.totalCents)} + ERP{" "}
-          {money(order.erpTotalCents)} = {money(order.totalCents + order.erpTotalCents)}.
+          Collected in cash on delivery: fare after discount {money(order.discountedFareCents ?? order.totalCents)} + ERP{" "}
+          {money(order.erpTotalCents)} = {money((order.discountedFareCents ?? order.totalCents) + order.erpTotalCents)}.
         </p>
       )}
       {order.paymentMethod === "Card" && (
@@ -15691,7 +15707,7 @@ function AdminPage({
                   <div className="mt-2.5 flex items-baseline justify-between gap-2">
                     <p className="font-display text-base font-extrabold text-[var(--text)]">{orderNo(o.id)}</p>
                     <div className="text-right">
-                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents + o.erpTotalCents))}</p>
+                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, (o.discountedFareCents ?? o.totalCents) + o.erpTotalCents))}</p>
                       {o.erpTotalCents > 0 && o.status !== "cancelled" && (
                         <p className="text-xs text-[var(--dim)]">incl. ERP {money(o.erpTotalCents)}</p>
                       )}
@@ -15747,10 +15763,10 @@ function AdminPage({
                         : "No driver yet"}
                     </p>
                     <div className="text-right">
-                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.totalCents + o.erpTotalCents))}</p>
+                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, (o.discountedFareCents ?? o.totalCents) + o.erpTotalCents))}</p>
                       {o.erpTotalCents > 0 && o.status !== "cancelled" && (
                         <p className="text-xs text-[var(--dim)]">
-                          Fare {money(o.totalCents)} + ERP {money(o.erpTotalCents)}
+                          Fare {money(o.totalCents)}{o.discountCents > 0 ? ` - NEWYEAR15 ${money(o.discountCents)}` : ""} + ERP {money(o.erpTotalCents)}
                         </p>
                       )}
                     </div>
@@ -16108,7 +16124,7 @@ function AdminPage({
                   </div>
                   <p className="mt-0.5 text-sm text-[var(--dim)]">Driver: {e.driverName || "—"}</p>
                   <p className="mt-1.5 text-sm text-[var(--text)]">
-                    Fare {money(e.totalCents)} · Platform fee {money(e.feeCents)} · Driver payout{" "}
+                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · NEWYEAR15 -${money(e.discountCents)} (admin pays)` : ""} · Platform fee {money(e.feeCents)} · Driver payout{" "}
                     <span className="font-semibold">{money(e.payoutCents)}</span>
                   </p>
                   <p className="mt-0.5 text-sm text-[var(--text)]">
