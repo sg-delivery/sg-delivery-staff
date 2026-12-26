@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "./space-shims";
 import { FIELDS } from "./fields.generated";
@@ -12949,10 +12949,12 @@ function AdminOrderActions({
   token,
   order,
   drivers,
+  assignLabel = "Reassign",
 }: {
   token: string;
   order: AdminOrder;
   drivers: AdminDriver[];
+  assignLabel?: string;
 }) {
   const queryClient = useQueryClient();
   const [mode, setMode] = useState<"none" | "reassign" | "cancel">("none");
@@ -12965,7 +12967,7 @@ function AdminOrderActions({
     onSuccess: (_res, id) => {
       const d = drivers.find((x) => x.id === id);
       setError("");
-      setDone(`Job reassigned to ${d ? d.name : "the new driver"}.`);
+      setDone(`Job assigned to ${d ? d.name : "the new driver"}.`);
       setMode("none");
       setDriverId("");
       void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
@@ -13020,7 +13022,7 @@ function AdminOrderActions({
             }}
             className="rounded-full border border-[var(--accent)] px-4 py-2 font-display text-sm font-extrabold text-[var(--accent-dark)]"
           >
-            Reassign
+            {assignLabel}
           </button>
           <button
             type="button"
@@ -13038,7 +13040,7 @@ function AdminOrderActions({
       {mode === "reassign" && (
         <div>
           <label htmlFor={`reassign-driver-${order.id}`} className="text-sm font-semibold text-[var(--text)]">
-            Reassign this job to
+            {assignLabel} this job to
           </label>
           {drivers.length === 0 ? (
             <p className="mt-1 text-sm text-[var(--dim)]">
@@ -13068,7 +13070,7 @@ function AdminOrderActions({
               onClick={() => reassign.mutate(Number(driverId))}
               className="rounded-full bg-[var(--accent)] px-5 py-2 font-display text-sm font-extrabold text-white disabled:opacity-50"
             >
-              {reassign.isPending ? "Reassigning…" : "Confirm reassign"}
+              {reassign.isPending ? "Saving…" : `Confirm ${assignLabel.toLowerCase()}`}
             </button>
             <button
               type="button"
@@ -13106,6 +13108,276 @@ function AdminOrderActions({
             </button>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+
+// Admin Orders: Foodpanda-style operations table (26 Dec 2026 design).
+// Real orders only. Time pills use the order's own pickup/delivery
+// window or scheduled pickup when present; otherwise they show honest
+// elapsed waiting / on-the-way time, never an invented deadline.
+type AdminOrderTab = "progress" | "pending" | "completed" | "cancelled" | "all";
+function sgDateKey(d: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Singapore", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+function orderCollectCents(o: AdminOrder): number {
+  if (o.status === "cancelled") return 0;
+  return (o.collectCents ?? (o.paymentMethod === "Card" ? 0 : o.discountedFareCents)) + o.erpTotalCents;
+}
+function orderTimePill(o: AdminOrder, now: number): { label: string; cls: string } {
+  const red = "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300";
+  const amber = "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300";
+  const green = "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300";
+  const blue = "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300";
+  const grey = "bg-neutral-200 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300";
+  if (o.status === "delivered") return { label: "Done", cls: green };
+  if (o.status === "cancelled") return { label: "Cancelled", cls: grey };
+  const targetIso = o.status === "picked_up"
+    ? o.deliveryWindowEnd
+    : o.pickupWindowEnd ?? o.scheduledAt;
+  const target = targetIso ? Date.parse(targetIso) : NaN;
+  if (Number.isFinite(target)) {
+    const mins = Math.round((target - now) / 60000);
+    if (mins < 0) return { label: `Late ${Math.abs(mins)} min`, cls: red };
+    if (mins <= 15) return { label: `${mins} min left`, cls: amber };
+    return { label: `${mins} min left`, cls: green };
+  }
+  const startIso = o.status === "picked_up" ? o.pickedUpAt ?? o.createdAt
+    : o.status === "searching" ? o.createdAt
+    : o.acceptedAt ?? o.createdAt;
+  const mins = Math.max(0, Math.floor((now - Date.parse(startIso)) / 60000));
+  if (o.status === "searching") return { label: mins >= 1 ? `Waiting ${mins} min` : "Waiting", cls: mins >= 10 ? red : mins >= 5 ? amber : blue };
+  if (o.status === "picked_up") return { label: `${mins} min on way`, cls: mins >= 60 ? amber : blue };
+  return { label: `${mins} min`, cls: mins >= 30 ? amber : blue };
+}
+
+// Read-only customer↔driver order chat for admin investigation.
+// Admin never sends as customer/driver from here.
+function AdminOrderChatView({ orderId }: { orderId: number }) {
+  const [open, setOpen] = useState(false);
+  const chat = useQuery({ queryKey: ["messages", orderId], queryFn: () => api.listMessages({ orderId }), enabled: open, refetchInterval: open ? 4000 : false });
+  const list = chat.data?.messages ?? [];
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-3">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="font-display text-sm font-extrabold text-[var(--text)]">
+        Order chat <span className="text-xs text-[var(--accent-dark)]">{open ? "Hide ▾" : "Show ›"}</span>
+      </button>
+      {open && (
+        <div className="mt-2 max-h-56 space-y-2 overflow-y-auto rounded-xl bg-[var(--surface-alt)] p-3">
+          {chat.isPending ? <p className="text-sm text-[var(--dim)]">Loading chat…</p>
+          : list.length === 0 ? <p className="text-sm text-[var(--dim)]">No customer–driver messages on this order.</p>
+          : list.map((m) => (
+            <p key={m.id} className="text-sm text-[var(--text)]">
+              <span className="font-bold">{m.sender === "driver" ? "Driver" : "Customer"}:</span> {m.body}
+              <span className="ml-2 text-xs text-[var(--dim)]">{fmtClock(m.createdAt)}</span>
+            </p>))}
+        </div>
+      )}
+    </div>
+  );
+}
+function AdminOrderDetail({ token, order: o, drivers }: { token: string; order: AdminOrder; drivers: AdminDriver[] }) {
+  return (
+    <div className="text-left">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <p className="text-sm text-[var(--text)]"><span className="font-semibold">From:</span> {addrWithUnit(o.pickupAddress, o.pickupUnit)}</p>
+          <p className="mt-1 text-sm text-[var(--text)]"><span className="font-semibold">To:</span> {addrWithUnit(o.dropoffAddress, o.dropoffUnit)}</p>
+          {o.stops.length > 0 && <p className="mt-1 text-sm text-[var(--dim)]">Stops: {o.stops.map((x) => x.address).join(" · ")}</p>}
+          <p className="mt-2 text-sm text-[var(--dim)]">{vehicleNameFor(o.vehicle)} · {speedName(o.speed)} · {o.distanceKm.toFixed(1)} km · Placed {fmtAdminDate(o.createdAt)}{o.scheduledAt ? ` · Pickup ${fmtAdminDate(o.scheduledAt)}` : ""}</p>
+          <OrderParcelDetails order={o} />
+        </div>
+        <div>
+          <p className="text-sm text-[var(--text)]">Customer: {o.senderName || "—"}{o.senderPhone ? ` · ${o.senderPhone}` : ""}</p>
+          <ContactButtons phone={o.senderPhone} name={o.senderName || "customer"} />
+          <p className="mt-2 text-sm text-[var(--text)]">Recipient: {o.recipientName || "—"}{o.recipientPhone ? ` · ${o.recipientPhone}` : ""}</p>
+          <ContactButtons phone={o.recipientPhone} name={o.recipientName || "recipient"} />
+          <p className="mt-2 text-sm text-[var(--dim)]">{o.driverName ? `Driver: ${o.driverName}${o.driverPlate ? ` · ${o.driverPlate}` : ""}` : "No driver yet"} · {paymentMethodLabel(o as unknown as Order)}</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">Fare {money(o.totalCents)}{o.discountCents > 0 ? ` − ${o.promoCode || "NEWYEAR15"} ${money(o.discountCents)} = ${money(o.discountedFareCents)}` : ""}{o.erpTotalCents > 0 ? ` + ERP ${money(o.erpTotalCents)}` : ""} · Collect {money(orderCollectCents(o))}</p>
+          {o.status === "cancelled" && (o.cancelledBy || o.cancelReason) && <p className="mt-1 text-sm text-[var(--dim)]">Cancelled{o.cancelledBy ? ` by ${o.cancelledBy}` : ""}{o.cancelReason ? `: ${o.cancelReason}` : ""}</p>}
+        </div>
+      </div>
+      <OrderErpCharges order={o} />
+      <OrderItemPhotos orderId={o.id} pickupPhotoUrl={o.pickupPhotoUrl} deliveryPhotoUrl={o.deliveryPhotoUrl} />
+      <AdminOrderChatView orderId={o.id} />
+      {o.status !== "delivered" && o.status !== "cancelled" && (
+        <AdminOrderActions token={token} order={o} drivers={drivers} assignLabel={o.driverName ? "Reassign" : "Assign"} />
+      )}
+    </div>
+  );
+}
+function AdminOrdersSection({ token, orders, drivers, onRefresh, refreshing }: {
+  token: string; orders: AdminOrder[]; drivers: AdminDriver[]; onRefresh: () => void; refreshing: boolean;
+}) {
+  const [tab, setTab] = useState<AdminOrderTab>("progress");
+  const [search, setSearch] = useState("");
+  const [date, setDate] = useState("all");
+  const [status, setStatus] = useState("all");
+  const [vehicle, setVehicle] = useState("all");
+  const [driver, setDriver] = useState("all");
+  const [openId, setOpenId] = useState<number | null>(null);
+  const [showCount, setShowCount] = useState(50);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const todayKey = sgDateKey(new Date(now));
+  const inProgress = orders.filter((o) => ["accepted", "at_pickup", "picked_up"].includes(o.status));
+  const pending = orders.filter((o) => o.status === "searching");
+  const completedToday = orders.filter((o) => o.status === "delivered" && o.deliveredAt && sgDateKey(new Date(o.deliveredAt)) === todayKey);
+  const collectToday = orders.filter((o) => sgDateKey(new Date(o.createdAt)) === todayKey).reduce((sum, o) => sum + orderCollectCents(o), 0);
+  const tabOrders = orders.filter((o) =>
+    tab === "all" ? true : tab === "progress" ? inProgress.includes(o) : tab === "pending" ? o.status === "searching"
+    : tab === "completed" ? o.status === "delivered" : o.status === "cancelled");
+  const q = search.trim().toLowerCase();
+  const filtered = tabOrders.filter((o) => {
+    if (status !== "all" && o.status !== status) return false;
+    if (vehicle !== "all" && o.vehicle !== vehicle) return false;
+    if (driver === "none" && o.driverName) return false;
+    if (driver !== "all" && driver !== "none" && o.driverName !== driver) return false;
+    const key = sgDateKey(new Date(o.createdAt));
+    if (date === "today" && key !== todayKey) return false;
+    if (date === "yesterday" && key !== sgDateKey(new Date(now - 86400000))) return false;
+    if (date === "7days" && Date.parse(o.createdAt) < now - 7 * 86400000) return false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && key !== date) return false;
+    if (!q) return true;
+    return [orderNo(o.id), String(o.id), o.senderName, o.senderPhone, o.recipientName, o.recipientPhone, o.driverName ?? "", o.driverPlate ?? "", o.pickupAddress, o.dropoffAddress]
+      .join(" ").toLowerCase().includes(q);
+  });
+  const visible = filtered.slice(0, showCount);
+  const driverNames = Array.from(new Set([...drivers.map((d) => d.name), ...orders.map((o) => o.driverName ?? "")].filter(Boolean))).sort();
+  const tabs: [AdminOrderTab, string, number][] = [
+    ["progress", "In progress", inProgress.length], ["pending", "Pending", pending.length],
+    ["completed", "Completed", orders.filter((o) => o.status === "delivered").length],
+    ["cancelled", "Cancelled", orders.filter((o) => o.status === "cancelled").length], ["all", "All", orders.length],
+  ];
+  const selectCls = "min-w-0 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-sm text-[var(--text)]";
+  const reset = () => setShowCount(50);
+  return (
+    <div>
+      <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="font-display text-2xl font-extrabold text-[var(--text)]">Orders</h2>
+          <p className="mt-0.5 text-sm text-[var(--dim)]">All delivery jobs in one table · {orders.length} total, newest first</p>
+        </div>
+        <button type="button" onClick={onRefresh} disabled={refreshing} className="rounded-full bg-[#0a1f3c] px-5 py-2.5 font-display text-sm font-extrabold text-white disabled:opacity-60 dark:bg-[var(--accent)]">
+          {refreshing ? "Refreshing…" : "↻ Refresh"}
+        </button>
+      </div>
+      <div className="mt-4 grid grid-cols-2 gap-3 xl:grid-cols-4">
+        {[
+          ["In progress", String(inProgress.length), "border-l-orange-500"],
+          ["Waiting driver", String(pending.length), "border-l-red-600"],
+          ["Completed today", String(completedToday.length), "border-l-emerald-600"],
+          ["Collect today", sgd(collectToday), "border-l-[#0a1f3c]"],
+        ].map(([label, value, border]) => (
+          <div key={label} className={`rounded-2xl border border-[var(--border)] border-l-4 ${border} bg-[var(--surface)] p-4`}>
+            <p className="text-sm font-semibold text-[var(--dim)]">{label}</p>
+            <p className="mt-1 font-display text-3xl font-extrabold text-[var(--text)]">{value}</p>
+          </div>
+        ))}
+      </div>
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 sm:p-4">
+        <div className="flex gap-2 overflow-x-auto pb-1" role="tablist" aria-label="Order groups">
+          {tabs.map(([key, label, count]) => (
+            <button key={key} type="button" role="tab" aria-selected={tab === key}
+              onClick={() => { setTab(key); reset(); }}
+              className={`shrink-0 rounded-full px-4 py-2.5 font-display text-sm font-extrabold ${tab === key ? "bg-[#0a1f3c] text-white dark:bg-[var(--accent)]" : "bg-[var(--surface-alt)] text-[var(--text)]"}`}>
+              {label} <span className="ml-1 opacity-80">{count}</span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-[2fr_1fr_1fr_1fr_1fr]">
+          <input aria-label="Search order, customer or phone" placeholder="Search order / customer / phone" value={search}
+            onChange={(e) => { setSearch(e.target.value); reset(); }} className={`${selectCls} col-span-2 lg:col-span-1`} />
+          <select aria-label="Filter by date" value={["all","today","yesterday","7days"].includes(date) ? date : "custom"}
+            onChange={(e) => { setDate(e.target.value === "custom" ? todayKey : e.target.value); reset(); }} className={selectCls}>
+            <option value="all">Date: All</option><option value="today">Date: Today</option>
+            <option value="yesterday">Date: Yesterday</option><option value="7days">Last 7 days</option><option value="custom">Pick a date…</option>
+          </select>
+          <select aria-label="Filter by status" value={status} onChange={(e) => { setStatus(e.target.value); reset(); }} className={selectCls}>
+            <option value="all">Status: All</option>
+            {Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select>
+          <select aria-label="Filter by vehicle" value={vehicle} onChange={(e) => { setVehicle(e.target.value); reset(); }} className={selectCls}>
+            <option value="all">Vehicle: All</option>
+            {VEHICLES.map((v) => <option key={v.key} value={v.key}>{v.name}</option>)}
+          </select>
+          <select aria-label="Filter by driver" value={driver} onChange={(e) => { setDriver(e.target.value); reset(); }} className={selectCls}>
+            <option value="all">Driver: All</option><option value="none">No driver</option>
+            {driverNames.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </div>
+        {/^\d{4}-\d{2}-\d{2}$/.test(date) && (
+          <input type="date" aria-label="Pick order date" value={date} onChange={(e) => { setDate(e.target.value || "all"); reset(); }} className={`${selectCls} mt-2`} />
+        )}
+      </div>
+
+      {filtered.length === 0 ? (
+        <p className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 text-sm text-[var(--dim)]">
+          No orders match. {tab === "progress" && pending.length > 0 ? `${pending.length} waiting in Pending.` : "Try All or clear the filters."}
+        </p>
+      ) : (
+        <>
+          {/* Phone cards */}
+          <ul className="mt-4 space-y-3 md:hidden">
+            {visible.map((o) => { const pill = orderTimePill(o, now); const open = openId === o.id; return (
+              <li key={o.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                <button type="button" aria-expanded={open} onClick={() => setOpenId(open ? null : o.id)} className="block w-full text-left">
+                  <span className="flex items-center gap-2">
+                    <span className="font-display text-base font-extrabold text-[var(--text)]">{orderNo(o.id)}</span>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-extrabold ${pill.cls}`}>{pill.label}</span>
+                    <span className="ml-auto font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, o.discountedFareCents + o.erpTotalCents))}</span>
+                  </span>
+                  <span className="mt-1 block text-sm text-[var(--dim)]">{vehicleNameFor(o.vehicle)} · {STATUS_LABEL[o.status] ?? o.status} · {fmtAdminDate(o.createdAt)}</span>
+                  <span className="mt-1 block text-sm text-[var(--text)]">{shortArea(o.pickupAddress)} → {shortArea(o.dropoffAddress)}</span>
+                  <span className="mt-1 block text-sm text-[var(--dim)]">{o.senderName || "Customer"} · {o.driverName ? `Driver ${o.driverName}` : "No driver"} · Collect {money(orderCollectCents(o))}{o.discountCents > 0 ? ` · −${money(o.discountCents)} promo` : ""}</span>
+                  <span className="mt-2 block text-xs font-extrabold text-[var(--accent-dark)]">{open ? "Hide details ▾" : o.driverName ? "View ›" : "Assign / View ›"}</span>
+                </button>
+                {open && <div className="mt-3 border-t border-[var(--border)] pt-3"><AdminOrderDetail token={token} order={o} drivers={drivers} /></div>}
+              </li>); })}
+          </ul>
+          {/* Table */}
+          <div className="mt-4 hidden overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)] md:block">
+            <table className="w-full min-w-[1080px] border-collapse text-sm">
+              <thead><tr className="bg-[#0a1f3c] text-left text-xs tracking-wide text-white">
+                {["ORDER","VEHICLE","STATUS","PLACED","TIME LEFT","CUSTOMER","PICKUP → DROP-OFF","DRIVER","FARE / COLLECT","ACTION"].map((h) => (
+                  <th key={h} className="px-3 py-3 font-display font-extrabold">{h}</th>))}
+              </tr></thead>
+              <tbody>
+                {visible.map((o, i) => { const pill = orderTimePill(o, now); const open = openId === o.id; return (
+                  <Fragment key={o.id}>
+                    <tr className={`border-t border-[var(--border)] align-top ${i % 2 ? "bg-[var(--surface-alt)]" : ""}`}>
+                      <td className="px-3 py-3"><p className="font-display font-extrabold text-[var(--text)]">{orderNo(o.id)}</p><p className="text-xs text-[var(--dim)]">{o.paymentMethod}</p></td>
+                      <td className="px-3 py-3 font-semibold text-[var(--text)]">{vehicleNameFor(o.vehicle)}</td>
+                      <td className="px-3 py-3"><span className={`inline-block rounded-full px-2.5 py-1 text-xs font-extrabold ${o.status === "searching" ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" : o.status === "delivered" ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : o.status === "cancelled" ? "bg-neutral-200 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300" : "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300"}`}>{STATUS_LABEL[o.status] ?? o.status}</span></td>
+                      <td className="px-3 py-3 text-[var(--text)]">{fmtAdminDate(o.createdAt)}</td>
+                      <td className="px-3 py-3"><span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-extrabold ${pill.cls}`}>{pill.label}</span></td>
+                      <td className="px-3 py-3"><p className="font-semibold text-[var(--text)]">{o.senderName || "—"}</p><p className="text-xs text-[var(--dim)]">{o.senderPhone}</p></td>
+                      <td className="px-3 py-3"><p className="font-semibold text-[var(--text)]">● {shortArea(o.pickupAddress)}</p><p className="text-xs text-[var(--dim)]">● {shortArea(o.dropoffAddress)}</p></td>
+                      <td className="px-3 py-3">{o.driverName ? <span className="text-[var(--text)]">{o.driverName}{o.driverPlate ? <span className="block text-xs text-[var(--dim)]">{o.driverPlate}</span> : null}</span> : <span className="font-extrabold text-red-600 dark:text-red-400">— No driver</span>}</td>
+                      <td className="px-3 py-3"><p className="font-display font-extrabold text-[var(--text)]">{money(orderFareCents(o.status, o.discountedFareCents + o.erpTotalCents))}</p>
+                        <p className="text-xs text-[var(--dim)]">Collect {money(orderCollectCents(o))}</p>
+                        {o.discountCents > 0 && <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">{o.promoCode || "NEWYEAR15"} −{money(o.discountCents)}</p>}
+                        {o.erpTotalCents > 0 && <p className="text-xs text-[var(--dim)]">incl. ERP {money(o.erpTotalCents)}</p>}</td>
+                      <td className="px-3 py-3"><button type="button" aria-expanded={open} onClick={() => setOpenId(open ? null : o.id)}
+                        className={`rounded-lg px-3.5 py-2 font-display text-sm font-extrabold ${!o.driverName && o.status === "searching" ? "bg-[var(--accent)] text-white" : "border border-[var(--border)] text-[var(--text)]"}`}>
+                        {open ? "Hide" : !o.driverName && o.status === "searching" ? "Assign" : "View"}</button></td>
+                    </tr>
+                    {open && <tr className="border-t border-[var(--border)] bg-[var(--surface)]"><td colSpan={10} className="px-4 py-4"><AdminOrderDetail token={token} order={o} drivers={drivers} /></td></tr>}
+                  </Fragment>
+                ); })}
+              </tbody>
+            </table>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-[var(--dim)]">
+            <p>Red = late / no driver · Tap View to open details, call, assign/reassign or cancel</p>
+            <p className="ml-auto">{visible.length} of {filtered.length}</p>
+            {visible.length < filtered.length && (
+              <button type="button" onClick={() => setShowCount((c) => c + 50)} className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 font-display font-extrabold text-[var(--text)]">Show more</button>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
@@ -15727,61 +15999,7 @@ function AdminPage({
       )}
 
       {data && tab === "orders" && (
-        <div>
-          <h2 className="mt-5 font-display text-2xl font-extrabold text-[var(--text)]">Orders</h2>
-          <p className="mt-1 text-sm text-[var(--dim)]">
-            {data.orders.length} order{data.orders.length === 1 ? "" : "s"} in total, newest first.
-          </p>
-          {data.orders.length === 0 ? (
-            <p className="mt-3 text-sm text-[var(--dim)]">No orders yet — orders appear here as customers book.</p>
-          ) : (
-            <ul className="mt-4 space-y-3">
-              {data.orders.map((o: AdminOrder) => (
-                <li key={o.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-                  <div className="flex items-center gap-2">
-                    <p className="font-display text-base font-extrabold text-[var(--text)]">{orderNo(o.id)}</p>
-                    <span className="ml-auto">
-                      <StatusChip status={o.status} />
-                    </span>
-                  </div>
-                  <p className="mt-2 text-sm text-[var(--text)]">
-                    <span className="font-semibold">From:</span> {addrWithUnit(o.pickupAddress, o.pickupUnit)}
-                  </p>
-                  <p className="mt-0.5 text-sm text-[var(--text)]">
-                    <span className="font-semibold">To:</span> {addrWithUnit(o.dropoffAddress, o.dropoffUnit)}
-                  </p>
-                  <p className="mt-2 text-sm text-[var(--dim)]">
-                    {vehicleNameFor(o.vehicle)} · {speedName(o.speed)} · {o.distanceKm.toFixed(1)} km · {fmtAdminDate(o.createdAt)}
-                  </p>
-                  <p className="mt-0.5 text-sm text-[var(--dim)]">
-                    Customer: {o.senderName || "—"}{o.senderPhone ? ` · ${o.senderPhone}` : ""}
-                  </p>
-                  <div className="mt-2 flex items-baseline justify-between gap-2 border-t border-[var(--border)] pt-2">
-                    <p className="text-sm text-[var(--dim)]">
-                      {o.driverName
-                        ? `Driver: ${o.driverName}${o.driverPlate ? ` · ${o.driverPlate}` : ""}`
-                        : "No driver yet"}
-                    </p>
-                    <div className="text-right">
-                      <p className="font-display text-base font-extrabold text-[var(--accent-dark)]">{money(orderFareCents(o.status, (o.discountedFareCents ?? o.totalCents) + o.erpTotalCents))}</p>
-                      {o.erpTotalCents > 0 && o.status !== "cancelled" && (
-                        <p className="text-xs text-[var(--dim)]">
-                          Fare {money(o.totalCents)}{o.discountCents > 0 ? ` - NEWYEAR15 ${money(o.discountCents)}` : ""} + ERP {money(o.erpTotalCents)}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <OrderParcelDetails order={o} />
-                  <OrderErpCharges order={o} />
-                  <OrderItemPhotos orderId={o.id} pickupPhotoUrl={o.pickupPhotoUrl} deliveryPhotoUrl={o.deliveryPhotoUrl} />
-                  {o.status !== "delivered" && o.status !== "cancelled" && (
-                    <AdminOrderActions token={token} order={o} drivers={data.drivers} />
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
+        <AdminOrdersSection token={token} orders={data.orders} drivers={data.drivers} onRefresh={() => overview.refetch()} refreshing={overview.isFetching} />
       )}
 
       {data && tab === "drivers" && (
