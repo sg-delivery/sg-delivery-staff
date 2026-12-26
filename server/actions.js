@@ -29,13 +29,15 @@ __export(actions_exports, {
   Actions: () => Actions,
   SPEED_TIERS: () => SPEED_TIERS,
   STOP_FEE_CENTS: () => STOP_FEE_CENTS,
-  VEHICLES: () => VEHICLES
+  VEHICLES: () => VEHICLES,
+  autoCancelAdapter: () => autoCancelAdapter
 });
 module.exports = __toCommonJS(actions_exports);
 var import_space_sdk = require("./shim");
 var import_supabase = require("./supabase");
 var import_inference = require("./inference");
 var localstore = require("./localstore");
+var autoCancel = require("./auto-cancel");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -140,6 +142,23 @@ async function resolveOrderUuid(sb, numericId) {
     if (n === numericId) return { uuid, numbers };
   }
   throw new Error("Order not found.");
+}
+
+function autoCancelAdapter(sb) {
+  return {
+    listSearching: () => sb.select(
+      "delivery_orders",
+      "select=id,status,created_at,scheduled_at,pickup_at,pickup_window_start,pickup_window_end,driver_phone,driver_name,accepted_at,payment_method,payment_status&status=eq.searching&order=created_at.asc&limit=1000"
+    ),
+    cancelIfSearching: (row, patch) => sb.update(
+      "delivery_orders",
+      `id=eq.${enc(row.id)}&status=eq.searching`,
+      patch
+    )
+  };
+}
+async function sweepAutoCancel(sb) {
+  await autoCancel.sweepExpiredOrdersSafely(autoCancelAdapter(sb));
 }
 async function fetchOrderByUuid(sb, uuid) {
   const rows = await sb.select("delivery_orders", `id=eq.${enc(uuid)}&limit=1`);
@@ -353,6 +372,8 @@ const orderSchema = import_space_sdk.z.object({
   cardLast4: import_space_sdk.z.string().nullable(),
   paymentGateway: import_space_sdk.z.string().nullable(),
   paymentRef: import_space_sdk.z.string().nullable(),
+  paymentStatus: import_space_sdk.z.string().nullable(),
+  refundNeeded: import_space_sdk.z.boolean(),
   scheduleType: import_space_sdk.z.string(),
   scheduledAt: import_space_sdk.z.string().nullable(),
   status: import_space_sdk.z.string(),
@@ -438,6 +459,8 @@ async function toOrder(sb, row, numericId, location) {
     cardLast4: row.card_last4,
     paymentGateway: row.payment_gateway,
     paymentRef: row.payment_reference,
+    paymentStatus: row.payment_status ?? null,
+    refundNeeded: row.payment_status === "refund_needed",
     scheduleType: scheduledAt ? "later" : "now",
     scheduledAt,
     status: row.status,
@@ -2634,6 +2657,7 @@ const Actions = {
     async handler(ctx, args) {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
       await requireAdminSession(sb, args.token);
+      await sweepAutoCancel(sb);
       const creds = await hitpayCredentials(ctx);
       if (!creds) {
         return { saved: false, connected: false, apiKeyMasked: "", saltMasked: "" };
@@ -3123,6 +3147,7 @@ const Actions = {
     response: import_space_sdk.z.object({ orders: import_space_sdk.z.array(orderSchema) }),
     async handler(ctx, args) {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await sweepAutoCancel(sb);
       const [rows, numbers, locations] = await Promise.all([
         sb.select(
           "delivery_orders",
@@ -3233,6 +3258,7 @@ const Actions = {
     async handler(ctx, args) {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
       const customer = await requireCustomerSession(sb, args.token);
+      await sweepAutoCancel(sb);
       const [rows, numbers, locations] = await Promise.all([
         sb.select(
           "delivery_orders",
@@ -3278,6 +3304,7 @@ const Actions = {
     response: import_space_sdk.z.object({ ok: import_space_sdk.z.literal(true) }),
     async handler(ctx, args) {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await sweepAutoCancel(sb);
       const { uuid } = await resolveOrderUuid(sb, args.id);
       const row = await fetchOrderByUuid(sb, uuid);
       if (row.status !== "searching") throw new Error("This job has already been taken.");
@@ -4271,6 +4298,7 @@ const Actions = {
         sb,
         await requireSubagentSession(sb, args.token)
       );
+      await sweepAutoCancel(sb);
       const [myDrivers, orderRows, withdrawalRows, numbers, locations] = await Promise.all([
         sb.select(
           "delivery_drivers",

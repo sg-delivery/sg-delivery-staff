@@ -10,15 +10,23 @@
 const express = require("express");
 const path = require("path");
 const fs = require("fs");
-const { Actions } = require("./actions");
+const { Actions, autoCancelAdapter } = require("./actions");
+const autoCancel = require("./auto-cancel");
 // Standalone-only additions live outside the ported bundle: the driver
 // promotion action (Missions & Promos) is merged into Actions here.
 Actions.getAdminPromotions = require("./promotion").getAdminPromotions;
+// Secure email password reset (2026-12-23): request/complete actions
+// for customer/driver/subagent/admin. The old direct-reset actions in
+// the bundle now refuse — reset needs the emailed single-use link.
+Object.assign(Actions, require("./password-reset-staff"));
 const { getStoredSupabaseKey, SupabaseClient, supabaseKeyHint } = require("./supabase");
 const localstore = require("./localstore");
 const { completeInference } = require("./inference");
 
 const app = express();
+// Render sits behind one proxy hop; trust it so req.ip is the real
+// client IP (used only as a hash for password-reset rate limiting).
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 // 20mb: driver/customer photos are sent as base64 in chat and proof photos.
@@ -42,6 +50,7 @@ app.post("/api/:action", async (req, res) => {
     },
     inference: { complete: (prompt, opts) => completeInference(prompt, opts) },
     invalidateQueries: () => {},
+    ip: req.ip,
   };
   try {
     const args = def.request ? def.request.parse(req.body ?? {}) : req.body || {};
@@ -54,6 +63,15 @@ app.post("/api/:action", async (req, res) => {
     console.error(`[api:${req.params.action}]`, message);
     res.status(status).json({ ok: false, error: message });
   }
+});
+
+// Password-reset links land on /reset-password?token=... — keep the
+// token out of referrers and caches; the client strips it from the
+// address bar as soon as it reads it.
+app.get('/reset-password', (req, res, next) => {
+  res.set('Referrer-Policy', 'no-referrer');
+  res.set('Cache-Control', 'no-store');
+  next();
 });
 
 // Serve the built client (built into client/dist).
@@ -71,6 +89,21 @@ if (fs.existsSync(path.join(DIST, "index.html"))) {
     )
   );
 }
+
+
+// Auto-cancel unaccepted orders after 24h (see auto-cancel.js).
+autoCancel.startAutoCancelInterval({
+  listSearching: async () => {
+    const key = await getStoredSupabaseKey(null);
+    if (!key) return [];
+    return autoCancelAdapter(new SupabaseClient(key)).listSearching();
+  },
+  cancelIfSearching: async (row, patch) => {
+    const key = await getStoredSupabaseKey(null);
+    if (!key) return [];
+    return autoCancelAdapter(new SupabaseClient(key)).cancelIfSearching(row, patch);
+  },
+});
 
 app.listen(PORT, async () => {
   console.log(`[server] listening on port ${PORT}`);
