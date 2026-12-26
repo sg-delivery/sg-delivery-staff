@@ -13196,7 +13196,7 @@ function AdminOrderDetail({ token, order: o, drivers }: { token: string; order: 
           <ContactButtons phone={o.recipientPhone} name={o.recipientName || "recipient"} />
           <p className="mt-2 text-sm text-[var(--dim)]">{o.driverName ? `Driver: ${o.driverName}${o.driverPlate ? ` · ${o.driverPlate}` : ""}` : "No driver yet"} · {paymentMethodLabel(o as unknown as Order)}</p>
           <p className="mt-1 text-sm text-[var(--dim)]">Fare {money(o.totalCents)}{o.discountCents > 0 ? ` − ${o.promoCode || "NEWYEAR15"} ${money(o.discountCents)} = ${money(o.discountedFareCents)}` : ""}{o.erpTotalCents > 0 ? ` + ERP ${money(o.erpTotalCents)}` : ""} · Collect {money(orderCollectCents(o))}</p>
-          {o.status === "cancelled" && (o.cancelledBy || o.cancelReason) && <p className="mt-1 text-sm text-[var(--dim)]">Cancelled{o.cancelledBy ? ` by ${o.cancelledBy}` : ""}{o.cancelReason ? `: ${o.cancelReason}` : ""}</p>}
+          {o.status === "cancelled" && (o.cancelledBy || o.cancelReason || o.refundNeeded) && <p className="mt-1 text-sm text-[var(--dim)]">Cancelled{o.cancelledBy ? ` by ${o.cancelledBy}` : ""}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.refundNeeded ? " · Card refund needed" : ""}</p>}
         </div>
       </div>
       <OrderErpCharges order={o} />
