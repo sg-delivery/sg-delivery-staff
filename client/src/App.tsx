@@ -13383,6 +13383,181 @@ function AdminOrdersSection({ token, orders, drivers, onRefresh, refreshing }: {
   );
 }
 
+
+// Admin Dashboard cockpit (26 Dec 2026): Foodpanda-style live
+// operations overview adapted to SG Delivery. Every figure comes
+// from the real admin overview orders/drivers already loaded —
+// no sample or invented numbers. The overview order list is the
+// server's latest orders; all-time totals stay in the stat cards.
+function AdminCockpit({ orders, drivers, onOpenOrders, onOpenDrivers, onRefresh, refreshing }: {
+  orders: AdminOrder[]; drivers: AdminDriver[];
+  onOpenOrders: () => void; onOpenDrivers: () => void;
+  onRefresh: () => void; refreshing: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const todayKey = sgDateKey(new Date(now));
+  const waiting = orders.filter((o) => o.status === "searching");
+  const accepted = orders.filter((o) => o.status === "accepted" || o.status === "at_pickup");
+  const pickedUp = orders.filter((o) => o.status === "picked_up");
+  const active = [...waiting, ...accepted, ...pickedUp];
+  const completedToday = orders.filter((o) => o.status === "delivered" && o.deliveredAt && sgDateKey(new Date(o.deliveredAt)) === todayKey);
+  const cancelledToday = orders.filter((o) => o.status === "cancelled" && sgDateKey(new Date(o.createdAt)) === todayKey);
+  const collectToday = orders.filter((o) => sgDateKey(new Date(o.createdAt)) === todayKey)
+    .reduce((sum, o) => sum + orderCollectCents(o), 0);
+  const needsAttention = active
+    .map((o) => ({ order: o, pill: orderTimePill(o, now) }))
+    .filter(({ order, pill }) => {
+      if (pill.label.startsWith("Late")) return true;
+      const waitingMins = /^Waiting (\d+) min$/.exec(pill.label);
+      return waitingMins ? Number(waitingMins[1]) >= 10 : false;
+    })
+    .sort((a, b) => Date.parse(a.order.createdAt) - Date.parse(b.order.createdAt));
+  const refundOrders = orders.filter((o) => o.refundNeeded);
+  const onDuty = drivers.filter((d) => d.onDuty && !d.suspended);
+  const workingKeys = new Set([...accepted, ...pickedUp].map((o) => `${o.driverName ?? ""}|${o.driverPlate ?? ""}`));
+  const workingNames = new Set([...accepted, ...pickedUp].map((o) => o.driverName ?? "").filter(Boolean));
+  const isWorking = (d: AdminDriver) => workingKeys.has(`${d.name}|${d.plate}`) || workingNames.has(d.name);
+  const working = onDuty.filter(isWorking);
+  const idle = onDuty.filter((d) => !isWorking(d));
+  const sgHourOf = (iso: string) => Number(new Intl.DateTimeFormat("en-SG", {
+    timeZone: "Asia/Singapore", hour: "numeric", hourCycle: "h23",
+  }).format(new Date(iso))) % 24;
+  const hours = Array.from({ length: 24 }, (_, h) => ({
+    hour: h,
+    count: orders.filter((o) => sgDateKey(new Date(o.createdAt)) === todayKey && sgHourOf(o.createdAt) === h).length,
+  }));
+  const maxHour = Math.max(1, ...hours.map((h) => h.count));
+  const todayOrders = hours.reduce((s, h) => s + h.count, 0);
+  const liveTime = new Intl.DateTimeFormat("en-SG", {
+    timeZone: "Asia/Singapore", hour: "numeric", minute: "2-digit",
+  }).format(new Date(now));
+  const tiles: [string, string, string, string][] = [
+    ["Waiting driver", String(waiting.length), "border-l-red-600", waiting.length ? "Needs a driver" : "All assigned"],
+    ["Accepted / on way", String(accepted.length), "border-l-blue-600", "Going to pickup"],
+    ["Picked up", String(pickedUp.length), "border-l-orange-500", "Delivering now"],
+    ["Completed today", String(completedToday.length), "border-l-emerald-600", "Delivered today"],
+    ["Cancelled today", String(cancelledToday.length), "border-l-neutral-400", "Placed today"],
+    ["Collect today", sgd(collectToday), "border-l-[#0a1f3c]", "Cash + ERP to collect"],
+  ];
+  return (
+    <section aria-label="Live operations" className="mt-5">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="inline-flex items-center gap-2 font-display text-sm font-extrabold text-[var(--text)]">
+          <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+          Live · {liveTime} · {active.length} open · {needsAttention.length + refundOrders.length} need attention
+        </p>
+        <button type="button" onClick={onRefresh} disabled={refreshing}
+          className="ml-auto rounded-full bg-[#0a1f3c] px-5 py-2.5 font-display text-sm font-extrabold text-white disabled:opacity-60 dark:bg-[var(--accent)]">
+          {refreshing ? "Refreshing…" : "↻ Refresh"}
+        </button>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {tiles.map(([label, value, border, sub]) => (
+          <button key={label} type="button" onClick={onOpenOrders}
+            className={`rounded-2xl border border-[var(--border)] border-l-4 ${border} bg-[var(--surface)] p-4 text-left`}>
+            <p className="text-sm font-semibold text-[var(--dim)]">{label}</p>
+            <p className="mt-1 font-display text-3xl font-extrabold text-[var(--text)]">{value}</p>
+            <p className="mt-0.5 text-xs text-[var(--dim)]">{sub}</p>
+          </button>
+        ))}
+      </div>
+
+      <div className="mt-4 grid gap-4 xl:grid-cols-5">
+        <section aria-label="Orders needing attention" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 xl:col-span-3">
+          <div className="flex items-center gap-2">
+            <h3 className="font-display text-lg font-extrabold text-[var(--text)]">Needs attention</h3>
+            <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-extrabold text-red-700 dark:bg-red-950 dark:text-red-300">
+              {needsAttention.length + refundOrders.length}
+            </span>
+            <button type="button" onClick={onOpenOrders} className="ml-auto font-display text-sm font-extrabold text-[var(--accent-dark)]">Open Orders ›</button>
+          </div>
+          {needsAttention.length === 0 && refundOrders.length === 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">No late or waiting-too-long orders right now.</p>
+          ) : (
+            <ul className="mt-3 space-y-2">
+              {needsAttention.slice(0, 8).map(({ order: o, pill }) => (
+                <li key={o.id}>
+                  <button type="button" onClick={onOpenOrders} className="flex w-full items-center gap-3 rounded-xl bg-red-50 px-3 py-2.5 text-left dark:bg-red-950/40">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-display text-sm font-extrabold text-[var(--text)]">
+                        {orderNo(o.id)} · {STATUS_LABEL[o.status] ?? o.status}
+                      </span>
+                      <span className="block truncate text-xs text-[var(--dim)]">
+                        {shortArea(o.pickupAddress)} → {shortArea(o.dropoffAddress)} · {o.driverName ? `Driver ${o.driverName}` : "No driver"}
+                      </span>
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold ${pill.cls}`}>{pill.label}</span>
+                  </button>
+                </li>
+              ))}
+              {refundOrders.slice(0, 4).map((o) => (
+                <li key={`refund-${o.id}`} className="flex items-center gap-3 rounded-xl bg-amber-50 px-3 py-2.5 dark:bg-amber-950/40">
+                  <span className="min-w-0 flex-1 truncate font-display text-sm font-extrabold text-[var(--text)]">{orderNo(o.id)} · Card refund needed</span>
+                  <span className="shrink-0 rounded-full bg-amber-100 px-2.5 py-1 text-xs font-extrabold text-amber-800 dark:bg-amber-950 dark:text-amber-300">Refund</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <h3 className="mt-5 font-display text-lg font-extrabold text-[var(--text)]">Today orders by hour</h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">{todayOrders} order{todayOrders === 1 ? "" : "s"} placed today, Singapore time.</p>
+          <div className="mt-3 flex h-28 items-end gap-1" role="img" aria-label={`Orders by hour today: ${hours.filter((h) => h.count > 0).map((h) => `${h.hour}:00 ${h.count}`).join(", ") || "none yet"}`}>
+            {hours.map((h) => (
+              <div key={h.hour} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                <span className="text-[10px] font-bold text-[var(--dim)]">{h.count || ""}</span>
+                <div className="w-full rounded-t bg-[var(--accent)]" style={{ height: `${Math.max(4, (h.count / maxHour) * 72)}px`, opacity: h.count ? 1 : 0.18 }} />
+                <span className="text-[10px] text-[var(--dim)]">{h.hour % 3 === 0 ? h.hour : ""}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section aria-label="Drivers right now" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 xl:col-span-2">
+          <div className="flex items-center gap-2">
+            <h3 className="font-display text-lg font-extrabold text-[var(--text)]">Drivers right now</h3>
+            <button type="button" onClick={onOpenDrivers} className="ml-auto font-display text-sm font-extrabold text-[var(--accent-dark)]">Open Drivers ›</button>
+          </div>
+          <p className="mt-1 text-sm text-[var(--dim)]">
+            {onDuty.length} on duty · {working.length} working · {idle.length} idle
+          </p>
+          <div className="mt-3 flex h-3 overflow-hidden rounded-full bg-[var(--surface-alt)]" role="img"
+            aria-label={`${working.length} drivers working, ${idle.length} idle`}>
+            <div className="bg-emerald-500" style={{ width: onDuty.length ? `${(working.length / onDuty.length) * 100}%` : "0%" }} />
+            <div className="bg-amber-400" style={{ width: onDuty.length ? `${(idle.length / onDuty.length) * 100}%` : "0%" }} />
+          </div>
+          {onDuty.length === 0 ? (
+            <p className="mt-3 text-sm text-[var(--dim)]">No drivers on duty right now.</p>
+          ) : (
+            <ul className="mt-3 space-y-2">
+              {[...working, ...idle].slice(0, 10).map((d) => {
+                const jobs = [...accepted, ...pickedUp].filter((o) => o.driverName === d.name);
+                const busy = isWorking(d);
+                return (
+                  <li key={d.id} className="flex items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5">
+                    <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${busy ? "bg-emerald-500" : "bg-amber-400"}`} />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-display text-sm font-extrabold text-[var(--text)]">{d.name}</span>
+                      <span className="block truncate text-xs text-[var(--dim)]">
+                        {vehicleNameFor(d.vehicle)}{d.plate ? ` · ${d.plate}` : ""}{busy ? ` · ${jobs.map((o) => orderNo(o.id)).join(", ")}` : ""}
+                      </span>
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold ${busy ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}`}>
+                      {busy ? "Working" : "Idle"}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {onDuty.length > 10 && <p className="mt-2 text-xs text-[var(--dim)]">+ {onDuty.length - 10} more on duty — see Drivers tab.</p>}
+        </section>
+      </div>
+    </section>
+  );
+}
+
 function AdminProfileRequestCard({
   token,
   request,
@@ -15855,6 +16030,10 @@ function AdminPage({
             {stats.ordersToday} order{stats.ordersToday === 1 ? "" : "s"} today • {stats.activeDrivers}{" "}
             driver{stats.activeDrivers === 1 ? "" : "s"} online • {completionLabel} completion
           </p>
+
+          <AdminCockpit orders={data.orders} drivers={data.drivers}
+            onOpenOrders={() => goTab("orders")} onOpenDrivers={() => goTab("drivers")}
+            onRefresh={() => overview.refetch()} refreshing={overview.isFetching} />
 
           <div className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
             <AdminStatCard label="Orders today" value={String(stats.ordersToday)} sub="All statuses" />
