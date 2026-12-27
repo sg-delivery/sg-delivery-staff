@@ -117,6 +117,9 @@ export const FIELDS: Record<string, any> = {
     },
     "speed": {
       "name": "speed"
+    },
+    "promoCode": {
+      "name": "promoCode"
     }
   },
   "createOrder": {
@@ -182,6 +185,9 @@ export const FIELDS: Record<string, any> = {
     },
     "speed": {
       "name": "speed"
+    },
+    "promoCode": {
+      "name": "promoCode"
     },
     "itemType": {
       "name": "itemType"
@@ -293,6 +299,9 @@ export const FIELDS: Record<string, any> = {
     },
     "speed": {
       "name": "speed"
+    },
+    "promoCode": {
+      "name": "promoCode"
     },
     "itemType": {
       "name": "itemType"
@@ -1416,6 +1425,23 @@ export const FIELDS: Record<string, any> = {
     },
     "enabled": {
       "name": "enabled"
+    }
+  },
+  "adminSetDriverCpf": {
+    "token": {
+      "name": "token"
+    },
+    "driverId": {
+      "name": "driverId",
+      "type": "number",
+      "step": "any",
+      "required": true
+    },
+    "dateOfBirth": {
+      "name": "dateOfBirth"
+    },
+    "cpfOptIn": {
+      "name": "cpfOptIn"
     }
   }
 };

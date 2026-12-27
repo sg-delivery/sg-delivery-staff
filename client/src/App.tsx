@@ -5024,8 +5024,9 @@ function DriverWallet({ orders, account }: { orders: Order[]; account: DriverAcc
 // jobs (getDriverStatements): Fees are the fares of the jobs completed
 // in the period, the deductions are the platform's real share (15% of
 // each fare + S$0.50 per job) and a "Withheld earnings for CPF" line —
-// the driver's own CPF share at the 2026 CPF Board rate for their age
-// band, calculated on the period's payout — and the Total payment is
+// the worker CPF share from the proper monthly platform-worker CPF
+// calculation (official 2025-2029 table, FEDA, thresholds; daily and
+// weekly statements show the month-to-date estimate) — and the Total payment is
 // Income minus both deductions. The CPF line is a statement figure
 // only: it never touches the Wallet balance or the payout flow, and
 // the statement says so. This app runs no quests or tips and tracks no
@@ -5112,35 +5113,143 @@ function sgdStmt(cents: number): string {
   })}`;
 }
 
-// The driver's own CPF share under the Platform Workers Act, at the
-// 2026 CPF Board rates for the driver's age band (the rates foodpanda's
-// statements use): 35 and below 13%, above 35 to 45 14%, above 45 to 50
-// 15%, above 50 to 55 15.5%, above 55 to 60 15.5%, above 60 to 65 12.5%,
-// above 65 to 70 9.5%, above 70 5.5%. The age is the driver's age at
-// the end of the statement period, from the date of birth on their
-// record. With no date of birth on file the 13% rate is used and the
-// statement line says so. This is a statement display figure only —
-// SG Delivery does not withhold or send any CPF money.
-function cpfShareForDob(
-  dateOfBirth: string,
-  atDayMs: number,
-): { ratePercent: number; dobOnFile: boolean } {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOfBirth.trim());
-  if (!m) return { ratePercent: 13, dobOnFile: false };
-  const birthYear = Number(m[1]);
-  const birthMonth = Number(m[2]);
-  const birthDay = Number(m[3]);
-  const at = new Date(atDayMs);
-  let age = at.getUTCFullYear() - birthYear;
-  const monthDiff = at.getUTCMonth() + 1 - birthMonth;
-  if (monthDiff < 0 || (monthDiff === 0 && at.getUTCDate() < birthDay)) age -= 1;
-  if (age <= 35) return { ratePercent: 13, dobOnFile: true };
-  if (age <= 45) return { ratePercent: 14, dobOnFile: true };
-  if (age <= 50) return { ratePercent: 15, dobOnFile: true };
-  if (age <= 60) return { ratePercent: 15.5, dobOnFile: true };
-  if (age <= 65) return { ratePercent: 12.5, dobOnFile: true };
-  if (age <= 70) return { ratePercent: 9.5, dobOnFile: true };
-  return { ratePercent: 5.5, dobOnFile: true };
+// Platform-worker CPF, mirroring server/cpf.js exactly (official CPF
+// table 2025-2029). Monthly Net Earnings (NE) = gross earnings after
+// FEDA (car/MPV/van/lorry/towing 60%, courier/e-bike 35%, unknown
+// 20%, per order vehicle). Gross per order = driver payout share +
+// ERP; credited bonuses add to gross (FEDA at the driver's own
+// vehicle rate). Cash and card both count. Increased cohort = born
+// in/after 1995 (mandatory) or opted in; otherwise MediSave-only.
+// Thresholds, phase-in, rounding (total nearest $, worker floor $,
+// operator the difference) and the S$102,000 annual NE ceiling match
+// the server. Unknown date of birth -> no figure is invented.
+const CPF_INCREASED_RATES: Record<number, [number, number][]> = {
+  // [total%, worker%] of NE > S$750, age bands <=35, 36-45, 46-50,
+  // 51-55, 56-60, 61-65, 66-70, >70. Operator% = total - worker.
+  2025: [[14, 10.5], [15, 11.5], [16, 12.5], [16.5, 13], [16.5, 13], [14, 10.5], [14, 10.5], [12.5, 9]],
+  2026: [[20, 13], [21, 14], [22, 15], [22.5, 15.5], [22.5, 15.5], [19.5, 12.5], [16.5, 9.5], [12.5, 5.5]],
+  2027: [[26, 15.5], [27, 16.5], [28, 17.5], [28.5, 18], [28.5, 18], [23.5, 13], [16.5, 7.5], [12.5, 5]],
+  2028: [[32, 18], [33, 19], [34, 20], [34, 20], [34, 20], [26, 13], [16.5, 7.5], [12.5, 5]],
+  2029: [[37, 20], [37, 20], [37, 20], [37, 20], [37, 20], [26, 13], [16.5, 7.5], [12.5, 5]],
+};
+const CPF_MEDISAVE_RATES: [number, number][] = [[8, 0.24], [9, 0.27], [10, 0.3], [10.5, 0.315]];
+
+type CpfCohort = "mandatory" | "opt-in" | "medisave-only" | "unknown";
+
+function cpfParseDob(value: string): { y: number; m: number; d: number } | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((value || "").trim());
+  if (!m) return null;
+  const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
+  return { y, m: mo, d };
+}
+
+function cpfCohortFor(dateOfBirth: string, cpfOptIn: boolean, cpfOptInAt: string | null, atMs: number): CpfCohort {
+  const dob = cpfParseDob(dateOfBirth);
+  if (!dob) return "unknown";
+  if (dob.y >= 1995) return "mandatory";
+  if (cpfOptIn) {
+    const optMs = cpfOptInAt ? new Date(cpfOptInAt).getTime() : NaN;
+    if (!Number.isFinite(optMs) || optMs <= atMs) return "opt-in";
+  }
+  return "medisave-only";
+}
+
+function cpfFedaPercent(vehicle: string): number {
+  const v = (vehicle || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (!v) return 20;
+  if (v === "ebike" || v === "courier" || v === "motorcycle") return 35;
+  if (["car", "mpv", "van17", "van24", "van1.7m", "van2.4m", "lorry10", "lorry14", "lorry24", "lorry10ft", "lorry14ft", "lorry24ft", "biketowing", "cartowing"].includes(v)) return 60;
+  return 20;
+}
+
+type CpfMonthResult = {
+  cohort: CpfCohort;
+  age: number | null;
+  totalRatePercent: number | null;
+  workerRatePercent: number | null;
+  operatorRatePercent: number | null;
+  totalCents: number;
+  workerCents: number;
+  operatorCents: number;
+};
+
+function cpfForMonthClient(args: {
+  dateOfBirth: string;
+  cpfOptIn: boolean;
+  cpfOptInAt: string | null;
+  year: number;
+  month: number; // 1-12
+  netEarningsCents: number;
+  annualNeBeforeCents: number;
+}): CpfMonthResult {
+  const monthEndDay = new Date(Date.UTC(args.year, args.month, 0)).getUTCDate();
+  const monthEndMs = Date.UTC(args.year, args.month - 1, monthEndDay) + STMT_DAY_MS - 1;
+  const cohort = cpfCohortFor(args.dateOfBirth, args.cpfOptIn, args.cpfOptInAt, monthEndMs);
+  const base: CpfMonthResult = {
+    cohort, age: null, totalRatePercent: null, workerRatePercent: null,
+    operatorRatePercent: null, totalCents: 0, workerCents: 0, operatorCents: 0,
+  };
+  const dob = cpfParseDob(args.dateOfBirth);
+  if (!dob || cohort === "unknown") return base;
+  let age = args.year - dob.y;
+  if (args.month < dob.m || (args.month === dob.m && monthEndDay < dob.d)) age -= 1;
+  base.age = age;
+  const neCents = Math.min(
+    Math.max(0, Math.round(args.netEarningsCents || 0)),
+    Math.max(0, 102000 * 100 - Math.max(0, args.annualNeBeforeCents || 0)),
+  );
+  if (neCents <= 0) return base;
+  const ne = neCents / 100;
+  if (cohort === "medisave-only") {
+    const band = age <= 35 ? 0 : age <= 45 ? 1 : age <= 50 ? 2 : 3;
+    const [rate, coeff] = CPF_MEDISAVE_RATES[band]!;
+    base.totalRatePercent = rate;
+    base.workerRatePercent = rate;
+    base.operatorRatePercent = 0;
+    let workerDollars = 0;
+    if (ne > 750) workerDollars = (rate / 100) * ne;
+    else if (ne > 500) workerDollars = coeff * (ne - 500);
+    const worker = Math.floor(workerDollars);
+    base.workerCents = worker * 100;
+    base.totalCents = worker * 100;
+    return base;
+  }
+  const tableYear = Math.min(2029, Math.max(2025, args.year));
+  const limits = [35, 45, 50, 55, 60, 65, 70];
+  let band = limits.findIndex((limit) => age <= limit);
+  if (band === -1) band = 7;
+  const [totalRate, workerRate] = CPF_INCREASED_RATES[tableYear]![band]!;
+  const operatorRate = Math.round((totalRate - workerRate) * 10) / 10;
+  base.totalRatePercent = totalRate;
+  base.workerRatePercent = workerRate;
+  base.operatorRatePercent = operatorRate;
+  if (ne <= 50) return base;
+  let totalDollars: number, workerDollars: number;
+  if (ne <= 500) {
+    workerDollars = 0;
+    totalDollars = (operatorRate / 100) * ne;
+  } else if (ne <= 750) {
+    workerDollars = workerRate * 0.03 * (ne - 500);
+    totalDollars = (operatorRate / 100) * ne + workerDollars;
+  } else {
+    workerDollars = (workerRate / 100) * ne;
+    totalDollars = (totalRate / 100) * ne;
+  }
+  const total = Math.round(totalDollars);
+  const worker = Math.floor(workerDollars);
+  base.totalCents = total * 100;
+  base.workerCents = worker * 100;
+  base.operatorCents = (total - worker) * 100;
+  return base;
+}
+
+function cpfCohortLabel(cohort: string): string {
+  if (cohort === "mandatory") return "CPF mandatory (born 1995 or later)";
+  if (cohort === "opt-in") return "CPF opted in";
+  if (cohort === "medisave-only") return "CPF MediSave only";
+  return "CPF — date of birth needed";
 }
 
 function buildStmtPeriods(entries: StmtEntry[], kind: StmtGranularity): StmtPeriod[] {
@@ -5277,24 +5386,93 @@ function StmtRow({
 
 // One statement period's record: the period card (range, Income,
 // Deductions and adjustments, Total payment), then the Income
-// breakdown, the deductions (the platform fee and the CPF withholding
-// line), and the period's Activity. The CPF line is the driver's own
-// CPF share at the 2026 CPF Board rate for their age band, calculated
-// on the period's payout (fares minus the platform share); it is shown
-// on the statement only and is not taken out of the Wallet balance.
+// breakdown, the deductions (platform fee + the worker CPF share),
+// the monthly CPF calculation, and the period's Activity. CPF is a
+// monthly calculation: a monthly statement uses that calendar month;
+// daily / weekly statements show the month-to-date estimate up to the
+// period's end, labelled as such. The worker share is shown as a
+// deduction on the statement only — it never touches the Wallet
+// balance, and the statement says no money is sent to CPF Board yet.
+// The operator share is the company's, never deducted from the driver.
 function StmtPeriodDetail({
   period,
+  granularity,
+  entries,
+  bonuses,
   dateOfBirth,
+  cpfOptIn,
+  cpfOptInAt,
+  annualNeBeforeByMonth,
+  driverVehicle,
   onBack,
 }: {
   period: StmtPeriod;
+  granularity: StmtGranularity;
+  entries: StmtEntry[];
+  bonuses: { periodType: string; periodStart: string; bonusCents: number; creditedAt: string | null }[];
   dateOfBirth: string;
+  cpfOptIn: boolean;
+  cpfOptInAt: string | null;
+  annualNeBeforeByMonth: Record<string, number>;
+  driverVehicle: string;
   onBack: () => void;
 }) {
   const deduction =
     period.deductionCents > 0 ? `−${sgdStmt(period.deductionCents)}` : sgdStmt(0);
-  const cpf = cpfShareForDob(dateOfBirth, period.end);
-  const cpfCents = Math.round((period.payoutCents * cpf.ratePercent) / 100);
+  // CPF month: monthly = the period's month; daily/weekly = the month
+  // containing the period end, month-to-date up to that end.
+  const anchor = granularity === "monthly" ? period.start : period.end;
+  const anchorDate = new Date(anchor);
+  const year = anchorDate.getUTCFullYear();
+  const month = anchorDate.getUTCMonth() + 1;
+  const monthStart = Date.UTC(year, month - 1, 1);
+  const monthEnd = Date.UTC(year, month, 0);
+  const cpfThrough = granularity === "monthly" ? monthEnd : Math.min(period.end, monthEnd);
+  const monthKey = `${year}-${String(month).padStart(2, "0")}`;
+  const monthLabel = `${STMT_MONTHS_LONG[month - 1]} ${year}`;
+  const isEstimate = granularity !== "monthly" || period.inProgress;
+  let grossCents = 0;
+  let neExact = 0;
+  let fedaWeighted = 0;
+  let cashCollectedCents = 0;
+  let erpCents = 0;
+  for (const e of entries) {
+    if (e.dayMs < monthStart || e.dayMs > cpfThrough) continue;
+    const erp = e.erpTotalCents ?? 0;
+    const gross = e.payoutCents + erp;
+    const feda = cpfFedaPercent(e.vehicle ?? "");
+    grossCents += gross;
+    erpCents += erp;
+    neExact += (gross * (100 - feda)) / 100;
+    fedaWeighted += gross * feda;
+    if ((e.paymentMethod ?? "Cash") === "Cash") {
+      cashCollectedCents += e.fareCents - (e.discountCents ?? 0) + erp;
+    }
+  }
+  let bonusCents = 0;
+  for (const b of bonuses) {
+    const atIso = b.creditedAt || b.periodStart;
+    if (!atIso) continue;
+    const dayMs = sgDayMs(atIso.length === 10 ? `${atIso}T04:00:00Z` : atIso);
+    if (dayMs < monthStart || dayMs > cpfThrough) continue;
+    const feda = cpfFedaPercent(driverVehicle);
+    bonusCents += b.bonusCents;
+    grossCents += b.bonusCents;
+    neExact += (b.bonusCents * (100 - feda)) / 100;
+    fedaWeighted += b.bonusCents * feda;
+  }
+  const netEarningsCents = Math.round(neExact);
+  const fedaPercent = grossCents > 0 ? Math.round((fedaWeighted / grossCents) * 10) / 10 : null;
+  const cpf = cpfForMonthClient({
+    dateOfBirth,
+    cpfOptIn,
+    cpfOptInAt,
+    year,
+    month,
+    netEarningsCents,
+    annualNeBeforeCents: annualNeBeforeByMonth[monthKey] ?? 0,
+  });
+  const cpfCents = cpf.workerCents;
   const cpfValue = cpfCents > 0 ? `−${sgdStmt(cpfCents)}` : sgdStmt(0);
   const totalDeductionCents = period.deductionCents + cpfCents;
   const totalDeduction =
@@ -5346,11 +5524,15 @@ function StmtPeriodDetail({
             value={deduction}
           />
           <StmtRow
-            label={`Withheld earnings for CPF · ${cpf.ratePercent}%`}
+            label={
+              cpf.cohort === "unknown"
+                ? "Withheld earnings for CPF"
+                : `Withheld earnings for CPF · worker ${cpf.workerRatePercent}%`
+            }
             sub={
-              cpf.dobOnFile
-                ? undefined
-                : "No date of birth on file — the 13% rate is used."
+              cpf.cohort === "unknown"
+                ? "No date of birth on file — CPF cannot be calculated. Ask admin to record your date of birth."
+                : `${cpfCohortLabel(cpf.cohort)} · ${monthLabel}${isEstimate ? " month-to-date estimate" : ""}`
             }
             value={cpfValue}
           />
@@ -5360,8 +5542,54 @@ function StmtPeriodDetail({
         </div>
         <p className="mt-3 text-sm text-[var(--dim)]">
           The CPF amount is shown for this statement only — SG Delivery does not send money
-          to CPF Board.
+          to CPF Board yet.
         </p>
+      </section>
+
+      <section aria-label="CPF calculation">
+        <h3 className="font-display text-lg font-extrabold text-[var(--text)]">
+          CPF · {monthLabel}
+          {isEstimate ? " (month-to-date estimate)" : ""}
+        </h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          CPF is calculated monthly on Net Earnings.{" "}
+          {granularity !== "monthly"
+            ? "This daily/weekly statement shows the month-to-date estimate up to the end of this period. "
+            : ""}
+          {cpfCohortLabel(cpf.cohort)}
+          {cpf.age !== null ? ` · age ${cpf.age}` : ""}.
+        </p>
+        <div className="mt-1">
+          <StmtRow
+            label="Gross earnings"
+            sub={`Driver payout share + ERP ${sgdStmt(erpCents)}${bonusCents > 0 ? ` + bonus ${sgdStmt(bonusCents)}` : ""} · cash and card both count`}
+            value={sgdStmt(grossCents)}
+          />
+          <StmtRow
+            label="FEDA expense deduction"
+            sub="Car/MPV/van/lorry/towing 60% · courier/e-bike 35% · unknown 20%, per job vehicle"
+            value={fedaPercent !== null ? `${fedaPercent}%` : "—"}
+          />
+          <StmtRow label="Net Earnings (NE)" value={sgdStmt(netEarningsCents)} bold />
+          <StmtRow
+            label={`Worker CPF${cpf.workerRatePercent !== null ? ` · ${cpf.workerRatePercent}%` : ""}`}
+            sub={cpf.cohort === "medisave-only" ? "MediSave only" : undefined}
+            value={sgdStmt(cpf.workerCents)}
+          />
+          <StmtRow
+            label={`Operator CPF (company)${cpf.operatorRatePercent !== null ? ` · ${cpf.operatorRatePercent}%` : ""}`}
+            sub="Paid by the company — not deducted from you"
+            value={sgdStmt(cpf.operatorCents)}
+          />
+          <div className="border-t border-[var(--border)]">
+            <StmtRow label="Total CPF" value={sgdStmt(cpf.totalCents)} bold />
+          </div>
+          <StmtRow
+            label="Cash collected"
+            sub="Cash fares + ERP collected from customers this month"
+            value={sgdStmt(cashCollectedCents)}
+          />
+        </div>
       </section>
 
       <section aria-label="Activity">
@@ -5438,7 +5666,14 @@ function DriverPayments({
     return (
       <StmtPeriodDetail
         period={selected}
-        dateOfBirth={account.dateOfBirth}
+        granularity={granularity}
+        entries={entries}
+        bonuses={stmt.data?.bonuses ?? []}
+        dateOfBirth={stmt.data?.dateOfBirth || account.dateOfBirth}
+        cpfOptIn={stmt.data?.cpfOptIn ?? false}
+        cpfOptInAt={stmt.data?.cpfOptInAt ?? null}
+        annualNeBeforeByMonth={stmt.data?.cpfAnnualNeBeforeCentsByMonth ?? {}}
+        driverVehicle={account.vehicle}
         onBack={() => setSelected(null)}
       />
     );
@@ -8458,6 +8693,10 @@ function AdminDriverFullDetails({ driver }: { driver: AdminDriver }) {
     { label: "Surname", value: driver.surname },
     { label: "Gender", value: driver.gender },
     { label: "Date of birth", value: driver.dateOfBirth },
+    {
+      label: "CPF",
+      value: `${cpfCohortLabel(driver.cpfCohort || "unknown")}${driver.cpfOptInAt ? ` · opted in ${fmtAdminDate(driver.cpfOptInAt)}` : ""}`,
+    },
     { label: "Email", value: driver.email },
     { label: "Phone", value: driver.phone },
     { label: "Home address", value: driver.homeAddress },
@@ -8697,6 +8936,156 @@ function AdminDriverDocuments({ token, driver, onChanged }: { token: string; dri
     </div>
   );
 }
+
+// Admin CPF editor for one driver: date of birth + CPF opt-in
+// (adminSetDriverCpf), plus this calendar month's CPF figures from
+// the overview (gross / NE / worker / operator / cash collected).
+// Opt-in is irreversible: ticking it asks for an explicit confirm
+// before saving, and once saved the box is locked on. Drivers born
+// in/after 1995 are mandatory — the opt-in box does not apply.
+function AdminDriverCpfEditor({
+  token,
+  driver: d,
+  onChanged,
+}: {
+  token: string;
+  driver: AdminDriver;
+  onChanged: () => void;
+}) {
+  const [dob, setDob] = useState(d.dateOfBirth || "");
+  const [optIn, setOptIn] = useState(d.cpfOptIn === true);
+  const [confirmingOptIn, setConfirmingOptIn] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const alreadyOptedIn = d.cpfOptIn === true;
+  const mandatory = d.cpfCohort === "mandatory";
+  const changed = dob !== (d.dateOfBirth || "") || optIn !== alreadyOptedIn;
+  const save = useMutation({
+    mutationFn: async () =>
+      await api.adminSetDriverCpf({ token, driverId: d.id, dateOfBirth: dob, cpfOptIn: optIn }),
+    onSuccess: () => {
+      setError("");
+      setSaved(true);
+      setConfirmingOptIn(false);
+      onChanged();
+    },
+    onError: (e) => {
+      setSaved(false);
+      setConfirmingOptIn(false);
+      setError(e instanceof Error ? e.message : "Could not save the CPF record.");
+    },
+  });
+  const c = d.cpfCurrentMonth;
+  const rows: { label: string; value: string }[] = c
+    ? [
+        { label: "Gross earnings", value: sgd(c.grossCents) },
+        ...(c.bonusCents > 0 ? [{ label: "incl. bonus", value: sgd(c.bonusCents) }] : []),
+        { label: "FEDA", value: c.fedaPercent !== null && c.fedaPercent !== undefined ? `${c.fedaPercent}%` : "—" },
+        { label: "Net Earnings (NE)", value: sgd(c.netEarningsCents) },
+        { label: `Worker CPF${c.workerRatePercent != null ? ` · ${c.workerRatePercent}%` : ""}`, value: sgd(c.workerCents) },
+        { label: `Operator CPF${c.operatorRatePercent != null ? ` · ${c.operatorRatePercent}%` : ""}`, value: sgd(c.operatorCents) },
+        { label: "Total CPF", value: sgd(c.totalCents) },
+        { label: "Cash collected", value: sgd(c.cashCollectedCents) },
+      ]
+    : [];
+  return (
+    <div className="mt-3 border-t border-[var(--border)] pt-3">
+      <p className="text-sm font-semibold text-[var(--text)]">
+        CPF · {cpfCohortLabel(d.cpfCohort || "unknown")}
+        {alreadyOptedIn && d.cpfOptInAt ? ` · opted in ${fmtAdminDate(d.cpfOptInAt)}` : ""}
+      </p>
+      {c && (
+        <>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            This month ({c.month}) so far — cash and card jobs both count.
+            {d.cpfCohort === "unknown" ? " Record the date of birth to calculate CPF." : ""}
+          </p>
+          <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+            {rows.map((x) => (
+              <div key={x.label}>
+                <dt className="text-xs font-semibold text-[var(--dim)]">{x.label}</dt>
+                <dd className="text-sm text-[var(--text)]">{x.value}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+      <div className="mt-3 flex flex-wrap items-end gap-3">
+        <label className="block">
+          <span className="text-xs font-semibold text-[var(--dim)]">Date of birth</span>
+          <input
+            {...FIELDS.adminSetDriverCpf.dateOfBirth}
+            type="date"
+            aria-label={`Date of birth for ${d.name}`}
+            className={recordInputCls}
+            value={dob}
+            onChange={(e) => { setDob(e.target.value); setSaved(false); }}
+          />
+        </label>
+        <label className="flex cursor-pointer items-center gap-2 pb-2.5 text-sm text-[var(--text)]">
+          <input
+            type="checkbox"
+            checked={mandatory ? true : optIn}
+            disabled={alreadyOptedIn || mandatory}
+            aria-label={`CPF opt-in for ${d.name}`}
+            className="h-4 w-4 shrink-0 accent-[var(--accent)]"
+            onChange={(e) => { setOptIn(e.target.checked); setSaved(false); setConfirmingOptIn(false); }}
+          />
+          {mandatory
+            ? "CPF mandatory (born 1995 or later)"
+            : alreadyOptedIn
+              ? "Opted in — cannot be undone"
+              : "Opt in to CPF (irreversible)"}
+        </label>
+      </div>
+      {error && (
+        <p role="alert" className="mt-2 rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
+      )}
+      {saved && !changed && (
+        <p className="mt-2 text-sm font-medium text-emerald-700 dark:text-emerald-300">CPF record saved.</p>
+      )}
+      {confirmingOptIn ? (
+        <div className="mt-3 rounded-[var(--radius)] bg-amber-50 px-3 py-2.5 dark:bg-amber-950">
+          <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">
+            Confirm CPF opt-in for {d.name}? Opt-in is irreversible — it can never be
+            switched off again.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={save.isPending}
+              onClick={() => save.mutate()}
+              className="rounded-full bg-amber-700 px-5 py-2 font-display text-sm font-extrabold text-white disabled:opacity-50"
+            >
+              {save.isPending ? "Saving…" : "Yes, opt in and save"}
+            </button>
+            <button
+              type="button"
+              disabled={save.isPending}
+              onClick={() => setConfirmingOptIn(false)}
+              className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-2 font-display text-sm font-extrabold text-[var(--text)]"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={!changed || save.isPending}
+          onClick={() => {
+            if (optIn && !alreadyOptedIn && !mandatory) setConfirmingOptIn(true);
+            else save.mutate();
+          }}
+          className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-display text-sm font-extrabold text-white disabled:opacity-50"
+        >
+          {save.isPending ? "Saving…" : "Save CPF record"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function AdminDriverCard({
   token,
   driver: d,
@@ -8752,6 +9141,10 @@ function AdminDriverCard({
         </span>
         <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.emailVerified !== false ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>
           {d.emailVerified !== false ? "Email verified" : "Email not verified"}
+        </span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${d.cpfCohort === "unknown" || !d.cpfCohort ? "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-300" : d.cpfCohort === "medisave-only" ? "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"}`}>
+          {d.cpfCohort === "mandatory" ? "CPF mandatory" : d.cpfCohort === "opt-in" ? "CPF opted in" : d.cpfCohort === "medisave-only" ? "CPF MediSave only" : "CPF DOB needed"}
+          {d.cpfCurrentMonth ? ` · worker ${sgd(d.cpfCurrentMonth.workerCents)} / operator ${sgd(d.cpfCurrentMonth.operatorCents)} this month` : ""}
         </span>
       </div>
       <p className="mt-1.5 text-sm text-[var(--dim)]">
@@ -8818,6 +9211,12 @@ function AdminDriverCard({
             onSaved={onChanged}
           />
           <AdminDriverProfileEditor token={token} driver={d} />
+          <AdminDriverCpfEditor
+            key={`${d.id}-${d.dateOfBirth}-${d.cpfOptIn === true}`}
+            token={token}
+            driver={d}
+            onChanged={onChanged}
+          />
           <AdminDriverProfileHistory entries={profileHistory} />
           <AdminDriverSuspensionControls token={token} driver={d} onChanged={onChanged} />
           <AdminDriverSuspensionHistory entries={suspensionHistory} />
