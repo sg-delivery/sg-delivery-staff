@@ -16,6 +16,9 @@ import { describeRequest } from "./field-props.mjs";
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { Actions } = require(path.join(root, "server", "actions.js"));
+// Standalone-only actions merged in server/index.js that carry a zod
+// request schema the client spreads onto inputs (promotion has none).
+Actions.adminSetDriverCpf = require(path.join(root, "server", "cpf.js")).adminSetDriverCpf;
 
 const out = {};
 for (const [name, def] of Object.entries(Actions)) {
