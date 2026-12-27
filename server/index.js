@@ -15,6 +15,8 @@ const autoCancel = require("./auto-cancel");
 // Standalone-only additions live outside the ported bundle: the driver
 // promotion action (Missions & Promos) is merged into Actions here.
 Actions.getAdminPromotions = require("./promotion").getAdminPromotions;
+// Platform-worker CPF admin action (DOB + irreversible opt-in), same pattern.
+Actions.adminSetDriverCpf = require("./cpf").adminSetDriverCpf;
 // Secure email password reset (2026-12-23): request/complete actions
 // for customer/driver/subagent/admin. The old direct-reset actions in
 // the bundle now refuse — reset needs the emailed single-use link.

@@ -38,6 +38,7 @@ var import_supabase = require("./supabase");
 var import_inference = require("./inference");
 var localstore = require("./localstore");
 var autoCancel = require("./auto-cancel");
+var cpf = require("./cpf");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -1581,10 +1582,37 @@ const driverStatementEntrySchema = import_space_sdk.z.object({
   dropoffAddress: import_space_sdk.z.string(),
   fareCents: import_space_sdk.z.number(),
   platformFeeCents: import_space_sdk.z.number(),
-  payoutCents: import_space_sdk.z.number()
+  payoutCents: import_space_sdk.z.number(),
+  // Platform-worker CPF inputs (see ./cpf): the order's vehicle picks
+  // the FEDA rate, ERP is 100% driver gross, payment method splits
+  // cash collected from card, discount is the NEWYEAR15 amount the
+  // company absorbs (cash collected is the discounted fare + ERP).
+  vehicle: import_space_sdk.z.string(),
+  paymentMethod: import_space_sdk.z.string(),
+  erpTotalCents: import_space_sdk.z.number(),
+  discountCents: import_space_sdk.z.number()
 });
 const driverStatementsResponse = import_space_sdk.z.object({
-  entries: import_space_sdk.z.array(driverStatementEntrySchema)
+  entries: import_space_sdk.z.array(driverStatementEntrySchema),
+  // The driver's CPF record: cohort is mandatory (born >= 1995),
+  // opt-in, medisave-only, or unknown when no date of birth is on
+  // file. cpfOptIn reads false until the cpf_opt_in columns exist.
+  dateOfBirth: import_space_sdk.z.string(),
+  cpfOptIn: import_space_sdk.z.boolean(),
+  cpfOptInAt: import_space_sdk.z.string().nullable(),
+  cpfCohort: import_space_sdk.z.string(),
+  // Credited promotion bonuses (gross earnings for CPF), counted in
+  // the month credited. Empty until the bonuses table exists.
+  bonuses: import_space_sdk.z.array(import_space_sdk.z.object({
+    periodType: import_space_sdk.z.string(),
+    periodStart: import_space_sdk.z.string(),
+    bonusCents: import_space_sdk.z.number(),
+    creditedAt: import_space_sdk.z.string().nullable()
+  })),
+  // NE already counted in earlier months of the same calendar year,
+  // per "YYYY-MM" — feeds the S$102,000 annual NE ceiling in the
+  // client's monthly CPF calculation.
+  cpfAnnualNeBeforeCentsByMonth: import_space_sdk.z.record(import_space_sdk.z.string(), import_space_sdk.z.number())
 });
 async function loadDriverStatementEntries(sb, driver) {
   const rows = await sb.select(
@@ -1609,7 +1637,11 @@ async function loadDriverStatementEntries(sb, driver) {
       dropoffAddress: r.dropoff_address,
       fareCents,
       platformFeeCents: feeCents,
-      payoutCents: fareCents - feeCents
+      payoutCents: fareCents - feeCents,
+      vehicle: r.vehicle ?? "",
+      paymentMethod: cpf.paymentMethodOf(r),
+      erpTotalCents: cpf.erpTotalCents(r),
+      discountCents: cpf.orderDiscountCents(r)
     });
   }
   entries.sort((a, b) => b.deliveredAt.localeCompare(a.deliveredAt));
@@ -1975,6 +2007,30 @@ const adminOverviewResponse = import_space_sdk.z.object({
       surname: import_space_sdk.z.string(),
       gender: import_space_sdk.z.string(),
       dateOfBirth: import_space_sdk.z.string(),
+      // Platform-worker CPF (see ./cpf): opt-in state (false / null
+      // until the cpf_opt_in columns exist), cohort (mandatory /
+      // opt-in / medisave-only / unknown when DOB is missing), and
+      // this calendar month's CPF figures from delivered orders +
+      // credited bonuses. Amounts are 0 / rates null for unknown DOB.
+      cpfOptIn: import_space_sdk.z.boolean(),
+      cpfOptInAt: import_space_sdk.z.string().nullable(),
+      cpfCohort: import_space_sdk.z.string(),
+      cpfCurrentMonth: import_space_sdk.z.object({
+        month: import_space_sdk.z.string(),
+        grossCents: import_space_sdk.z.number(),
+        bonusCents: import_space_sdk.z.number(),
+        netEarningsCents: import_space_sdk.z.number(),
+        contributoryNeCents: import_space_sdk.z.number(),
+        cashCollectedCents: import_space_sdk.z.number(),
+        fedaPercent: import_space_sdk.z.number().nullable(),
+        age: import_space_sdk.z.number().nullable(),
+        totalRatePercent: import_space_sdk.z.number().nullable(),
+        workerRatePercent: import_space_sdk.z.number().nullable(),
+        operatorRatePercent: import_space_sdk.z.number().nullable(),
+        totalCents: import_space_sdk.z.number(),
+        workerCents: import_space_sdk.z.number(),
+        operatorCents: import_space_sdk.z.number()
+      }),
       email: import_space_sdk.z.string(),
       homeAddress: import_space_sdk.z.string(),
       postalCode: import_space_sdk.z.string(),
@@ -3938,7 +3994,34 @@ const Actions = {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
       const driver = await fetchDriverById(sb, args.driverId);
       const entries = await loadDriverStatementEntries(sb, driver);
-      return { entries };
+      // CPF inputs: credited bonuses + the annual-ceiling running NE
+      // (delivered orders since 1 Jan last year, Singapore time, so a
+      // statement month early this year still sees last year's tail).
+      const sgtYear = new Date(Date.now() + 8 * 60 * 60 * 1e3).getUTCFullYear();
+      const [bonusRows, yearOrders] = await Promise.all([
+        cpf.fetchBonuses(sb, driver.phone),
+        cpf.fetchDeliveredOrdersSince(sb, sgtYear - 1)
+      ]);
+      const cpfOptIn = driver.cpf_opt_in === true || driver.cpf_opt_in === 1;
+      const cpfOptInAt = driver.cpf_opt_in_at ?? null;
+      return {
+        entries,
+        dateOfBirth: driver.date_of_birth ?? "",
+        cpfOptIn,
+        cpfOptInAt,
+        cpfCohort: cpf.cpfCohort({ dateOfBirth: driver.date_of_birth ?? "", cpfOptIn, cpfOptInAt }),
+        bonuses: bonusRows.map((b) => ({
+          periodType: b.period_type ?? "",
+          periodStart: b.period_start ?? "",
+          bonusCents: typeof b.bonus_cents === "number" ? Math.round(b.bonus_cents) : 0,
+          creditedAt: b.credited_at ?? null
+        })),
+        cpfAnnualNeBeforeCentsByMonth: cpf.annualNeBeforeByMonth(
+          driver,
+          deliveredOrdersForDriver(driver, yearOrders),
+          bonusRows
+        )
+      };
     }
   }),
   requestWithdrawal: (0, import_space_sdk.defineAction)({
@@ -4804,7 +4887,7 @@ const Actions = {
       const sb = await (0, import_supabase.requireSupabase)(ctx);
       await requireAdminSession(sb, args.token);
       const weekStartMs = singaporeTodayStartMs() - 6 * 24 * 60 * 60 * 1e3;
-      const [orderRows, driverRows, subagentRows, withdrawalRows, profileRequestRows, numbers, locations, weekRows, searchingRows, deliveredCountRows, cancelledCountRows, driverDocuments] = await Promise.all([
+      const [orderRows, driverRows, subagentRows, withdrawalRows, profileRequestRows, numbers, locations, weekRows, searchingRows, deliveredCountRows, cancelledCountRows, driverDocuments, cpfOrderRows, cpfBonusRows] = await Promise.all([
         sb.select(
           "delivery_orders",
           "order=created_at.desc,id.desc&limit=200"
@@ -4837,7 +4920,12 @@ const Actions = {
           "delivery_orders",
           "select=id&status=eq.cancelled&limit=100000"
         ),
-        fetchDriverDocumentRows(sb)
+        fetchDriverDocumentRows(sb),
+        // Platform-worker CPF: this year's delivered orders + credited
+        // bonuses (guarded reads in ./cpf — missing ERP columns or
+        // bonuses table degrade to 0, never break the overview).
+        cpf.fetchDeliveredOrdersSince(sb, new Date(Date.now() + 8 * 60 * 60 * 1e3).getUTCFullYear()),
+        cpf.fetchBonuses(sb)
       ]);
       for (let i = 0; i < driverRows.length; i++) {
         const d = driverRows[i];
@@ -4976,6 +5064,7 @@ const Actions = {
         };
       }).sort((a, b) => b.amountCents - a.amountCents || b.earnedCents - a.earnedCents);
       payoutsPendingCents = payouts.reduce((sum, p) => sum + p.amountCents, 0);
+      const cpfSummaries = cpf.currentMonthSummaries(driverRows, cpfOrderRows, cpfBonusRows);
       const drivers = driverRows.map((d) => {
         const mine = earningsWithRows.filter(({ row, entry: e }) => {
           const plate = row.driver_plate;
@@ -5016,6 +5105,32 @@ const Actions = {
           surname: d.surname ?? "",
           gender: d.gender ?? "",
           dateOfBirth: d.date_of_birth ?? "",
+          cpfOptIn: d.cpf_opt_in === true || d.cpf_opt_in === 1,
+          cpfOptInAt: d.cpf_opt_in_at ?? null,
+          cpfCohort: cpf.cpfCohort({
+            dateOfBirth: d.date_of_birth ?? "",
+            cpfOptIn: d.cpf_opt_in === true || d.cpf_opt_in === 1,
+            cpfOptInAt: d.cpf_opt_in_at ?? null
+          }),
+          cpfCurrentMonth: (() => {
+            const c = cpfSummaries.get(d.id);
+            return {
+              month: c.month,
+              grossCents: c.grossCents,
+              bonusCents: c.bonusCents,
+              netEarningsCents: c.netEarningsCents,
+              contributoryNeCents: c.contributoryNeCents,
+              cashCollectedCents: c.cashCollectedCents,
+              fedaPercent: c.fedaPercent,
+              age: c.age,
+              totalRatePercent: c.totalRatePercent,
+              workerRatePercent: c.workerRatePercent,
+              operatorRatePercent: c.operatorRatePercent,
+              totalCents: c.totalCents,
+              workerCents: c.workerCents,
+              operatorCents: c.operatorCents
+            };
+          })(),
           email: d.email ?? "",
           homeAddress: d.home_address ?? "",
           postalCode: d.postal_code ?? "",
