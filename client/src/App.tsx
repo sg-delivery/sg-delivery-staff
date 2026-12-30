@@ -3428,9 +3428,9 @@ export function App() {
 
             <section aria-label="Promotion code" className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
               <label htmlFor="promo-code" className="text-xs font-semibold tracking-wide text-[var(--dim)] uppercase">Promotion code</label>
-              <input id="promo-code" value={promoCode} onChange={(e) => setPromoCode(e.target.value.toUpperCase())} placeholder="NEWYEAR15" autoCapitalize="characters" className="mt-1.5 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base uppercase text-[var(--text)]" />
+              <input id="promo-code" value={promoCode} onChange={(e) => setPromoCode(e.target.value.toUpperCase())} placeholder="SG15" autoCapitalize="characters" className="mt-1.5 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-base uppercase text-[var(--text)]" />
               {q?.promoMessage && <p className="mt-1 text-sm font-semibold text-red-600">{q.promoMessage}</p>}
-              {q && q.discountCents > 0 && <p className="mt-1 text-sm font-semibold text-green-700">NEWYEAR15 applied: 15% off delivery fare.</p>}
+              {q && q.discountCents > 0 && <p className="mt-1 text-sm font-semibold text-green-700">{q.promoCode || "SG15"} applied: 15% off delivery fare.</p>}
             </section>
             {/* Price breakdown */}
             {routeReady && q && (
@@ -3452,7 +3452,7 @@ export function App() {
                     </div>
                   )}
                   {q.discountCents > 0 && (
-                    <div className="flex justify-between text-green-700"><dt>NEWYEAR15 (-15%)</dt><dd className="font-semibold">-{money(q.discountCents)}</dd></div>
+                    <div className="flex justify-between text-green-700"><dt>{q.promoCode || "SG15"} (-15%)</dt><dd className="font-semibold">-{money(q.discountCents)}</dd></div>
                   )}
                   {payment === "Card" && (
                     <div className="flex justify-between"><dt className="text-[var(--dim)]">Card payment fee (2.8% + $0.50)</dt><dd className="font-semibold text-[var(--text)]">{money(q.cardFeeCents)}</dd></div>
@@ -12059,7 +12059,7 @@ function SubagentPage({
                   </div>
                   <p className="mt-0.5 text-sm text-[var(--dim)]">Driver: {e.driverName || "—"}</p>
                   <p className="mt-1.5 text-sm text-[var(--text)]">
-                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · NEWYEAR15 -${money(e.discountCents)}` : ""} · Driver payout{" "}
+                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · ${e.promoCode || "SG15"} -${money(e.discountCents)}` : ""} · Driver payout{" "}
                     <span className="font-semibold">{money(e.payoutCents)}</span>
                   </p>
                   <p className="mt-0.5 text-sm text-[var(--text)]">
@@ -13594,7 +13594,7 @@ function AdminOrderDetail({ token, order: o, drivers }: { token: string; order: 
           <p className="mt-2 text-sm text-[var(--text)]">Recipient: {o.recipientName || "—"}{o.recipientPhone ? ` · ${o.recipientPhone}` : ""}</p>
           <ContactButtons phone={o.recipientPhone} name={o.recipientName || "recipient"} />
           <p className="mt-2 text-sm text-[var(--dim)]">{o.driverName ? `Driver: ${o.driverName}${o.driverPlate ? ` · ${o.driverPlate}` : ""}` : "No driver yet"} · {paymentMethodLabel(o as unknown as Order)}</p>
-          <p className="mt-1 text-sm text-[var(--dim)]">Fare {money(o.totalCents)}{o.discountCents > 0 ? ` − ${o.promoCode || "NEWYEAR15"} ${money(o.discountCents)} = ${money(o.discountedFareCents)}` : ""}{o.erpTotalCents > 0 ? ` + ERP ${money(o.erpTotalCents)}` : ""} · Collect {money(orderCollectCents(o))}</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">Fare {money(o.totalCents)}{o.discountCents > 0 ? ` − ${o.promoCode || "SG15"} ${money(o.discountCents)} = ${money(o.discountedFareCents)}` : ""}{o.erpTotalCents > 0 ? ` + ERP ${money(o.erpTotalCents)}` : ""} · Collect {money(orderCollectCents(o))}</p>
           {o.status === "cancelled" && (o.cancelledBy || o.cancelReason || o.refundNeeded) && <p className="mt-1 text-sm text-[var(--dim)]">Cancelled{o.cancelledBy ? ` by ${o.cancelledBy}` : ""}{o.cancelReason ? `: ${o.cancelReason}` : ""}{o.refundNeeded ? " · Card refund needed" : ""}</p>}
         </div>
       </div>
@@ -13757,7 +13757,7 @@ function AdminOrdersSection({ token, orders, drivers, onRefresh, refreshing }: {
                       <td className="px-3 py-3">{o.driverName ? <span className="text-[var(--text)]">{o.driverName}{o.driverPlate ? <span className="block text-xs text-[var(--dim)]">{o.driverPlate}</span> : null}</span> : <span className="font-extrabold text-red-600 dark:text-red-400">— No driver</span>}</td>
                       <td className="px-3 py-3"><p className="font-display font-extrabold text-[var(--text)]">{money(orderFareCents(o.status, o.discountedFareCents + o.erpTotalCents))}</p>
                         <p className="text-xs text-[var(--dim)]">Collect {money(orderCollectCents(o))}</p>
-                        {o.discountCents > 0 && <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">{o.promoCode || "NEWYEAR15"} −{money(o.discountCents)}</p>}
+                        {o.discountCents > 0 && <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">{o.promoCode || "SG15"} −{money(o.discountCents)}</p>}
                         {o.erpTotalCents > 0 && <p className="text-xs text-[var(--dim)]">incl. ERP {money(o.erpTotalCents)}</p>}</td>
                       <td className="px-3 py-3"><button type="button" aria-expanded={open} onClick={() => setOpenId(open ? null : o.id)}
                         className={`rounded-lg px-3.5 py-2 font-display text-sm font-extrabold ${!o.driverName && o.status === "searching" ? "bg-[var(--accent)] text-white" : "border border-[var(--border)] text-[var(--text)]"}`}>
@@ -16920,7 +16920,7 @@ function AdminPage({
                   </div>
                   <p className="mt-0.5 text-sm text-[var(--dim)]">Driver: {e.driverName || "—"}</p>
                   <p className="mt-1.5 text-sm text-[var(--text)]">
-                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · NEWYEAR15 -${money(e.discountCents)} (admin pays)` : ""} · Platform fee {money(e.feeCents)} · Driver payout{" "}
+                    Fare {money(e.totalCents)}{e.discountCents > 0 ? ` · ${e.promoCode || "SG15"} -${money(e.discountCents)} (admin pays)` : ""} · Platform fee {money(e.feeCents)} · Driver payout{" "}
                     <span className="font-semibold">{money(e.payoutCents)}</span>
                   </p>
                   <p className="mt-0.5 text-sm text-[var(--text)]">
