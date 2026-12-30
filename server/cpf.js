@@ -205,7 +205,7 @@ function orderFareCents(row) {
   return 0;
 }
 function orderDiscountCents(row) {
-  const m = /^promo15:(\d+)$/.exec(String(row?.vehicle_type ?? ""));
+  const m = /^promo15:(?:[A-Z0-9]+:)?(\d+)$/.exec(String(row?.vehicle_type ?? ""));
   return m ? Number(m[1]) : 0;
 }
 function erpTotalCents(row) {

@@ -120,7 +120,7 @@ function quote(points, vehicle, addons, speed = "regular", promoCode = "") {
     fareCents,
     discountCents,
     discountedFareCents,
-    promoCode: promo.valid ? "NEWYEAR15" : "",
+    promoCode: promo.valid ? promo.code : "",
     promoMessage: promo.message,
     cardFeeCents,
     totalCents: discountedFareCents,
@@ -230,24 +230,35 @@ function orderTotalCents(row) {
   if (typeof row.price === "number") return Math.round(row.price * 100);
   return 0;
 }
-// NEWYEAR15 marker in existing vehicle_type text: promo15:<discountCents>.
+// Voucher marker in existing vehicle_type text:
+// promo15:<CODE>:<discountCents> (legacy promo15:<discountCents>).
 // fare_cents stays FULL fare (split base); price is discounted collect.
+// Company pays discount; driver/subagent split on full fare.
+// NEWYEAR15 28 Dec 2026-1 Jan 2027; SG15 1-31 Jan 2027 (SGT, end exclusive).
+const PROMOS = {
+  NEWYEAR15: { start: Date.UTC(2026, 11, 27, 16, 0, 0), end: Date.UTC(2027, 0, 1, 16, 0, 0), startLabel: "Mon 28 Dec 2026", endLabel: "1 Jan 2027" },
+  SG15: { start: Date.UTC(2026, 11, 31, 16, 0, 0), end: Date.UTC(2027, 0, 31, 16, 0, 0), startLabel: "1 Jan 2027", endLabel: "31 Jan 2027" }
+};
 function promoDiscountCents(row) {
-  const m = /^promo15:(\d+)$/.exec(String(row?.vehicle_type ?? ""));
+  const m = /^promo15:(?:[A-Z0-9]+:)?(\d+)$/.exec(String(row?.vehicle_type ?? ""));
   return m ? Number(m[1]) : 0;
+}
+function promoCodeOf(row) {
+  const m = /^promo15:([A-Z0-9]+):\d+$/.exec(String(row?.vehicle_type ?? ""));
+  if (m) return m[1];
+  return promoDiscountCents(row) > 0 ? "NEWYEAR15" : "";
 }
 function promoInfo(code, now = new Date()) {
   const c = String(code ?? "").trim().toUpperCase();
   const t = now.getTime();
-  const start = Date.UTC(2026, 11, 27, 16, 0, 0);
-  const end = Date.UTC(2027, 0, 1, 16, 0, 0);
+  const promo = PROMOS[c];
   const requested = Boolean(c);
-  const valid = requested && c === "NEWYEAR15" && t >= start && t < end;
+  const valid = Boolean(requested && promo && t >= promo.start && t < promo.end);
   let message = "";
   if (requested && !valid) {
-    if (c !== "NEWYEAR15") message = "Promotion code not valid. No discount applied.";
-    else if (t < start) message = "NEWYEAR15 starts Mon 28 Dec 2026. No discount applied.";
-    else message = "NEWYEAR15 expired on 1 Jan 2027. No discount applied.";
+    if (!promo) message = "Promotion code not valid. No discount applied.";
+    else if (t < promo.start) message = `${c} starts ${promo.startLabel}. No discount applied.`;
+    else message = `${c} expired after ${promo.endLabel}. No discount applied.`;
   }
   return { code: c, requested, valid, message };
 }
@@ -437,7 +448,7 @@ async function toOrder(sb, row, numericId, location) {
     discountCents: promoDiscountCents(row),
     discountedFareCents: fees.totalCents - promoDiscountCents(row),
     collectCents: payment === "card" ? 0 : fees.totalCents - promoDiscountCents(row),
-    promoCode: promoDiscountCents(row) > 0 ? "NEWYEAR15" : "",
+    promoCode: promoCodeOf(row),
     erpCharges,
     erpTotalCents,
     itemType: row.item_description ?? "Parcel",
@@ -1302,7 +1313,7 @@ async function insertOrderRecord(sb, args, customer, payment) {
     q.cardFeeCents = Math.round(q.discountedFareCents * 0.028) + 50;
     q.totalCents = q.discountedFareCents;
     q.totalCardCents = q.discountedFareCents + q.cardFeeCents;
-    q.promoCode = "NEWYEAR15";
+    q.promoCode = String(args.promoCode ?? "").trim().toUpperCase() || "SG15";
   }
   const collectCents = args.paymentMethod === "Card" ? q.totalCardCents : q.totalCents;
   const pickupUnit = splitUnit(args.pickup.unit);
@@ -1336,7 +1347,7 @@ async function insertOrderRecord(sb, args, customer, payment) {
     delivery_speed: args.speed,
     distance_km: q.distanceKm,
     fare_cents: q.fareCents,
-    vehicle_type: q.discountCents > 0 ? `promo15:${q.discountCents}` : null,
+    vehicle_type: q.discountCents > 0 ? `promo15:${q.promoCode || "SG15"}:${q.discountCents}` : null,
     price: collectCents / 100,
     payment_method: args.paymentMethod.toLowerCase(),
     payment_gateway: payment.gateway,
@@ -1585,7 +1596,7 @@ const driverStatementEntrySchema = import_space_sdk.z.object({
   payoutCents: import_space_sdk.z.number(),
   // Platform-worker CPF inputs (see ./cpf): the order's vehicle picks
   // the FEDA rate, ERP is 100% driver gross, payment method splits
-  // cash collected from card, discount is the NEWYEAR15 amount the
+  // cash collected from card, discount is the voucher (NEWYEAR15/SG15) amount the
   // company absorbs (cash collected is the discounted fare + ERP).
   vehicle: import_space_sdk.z.string(),
   paymentMethod: import_space_sdk.z.string(),
@@ -1778,7 +1789,7 @@ async function customerOrderFromRow(sb, row, numericId) {
     vehicle: row.vehicle ?? "",
     totalCents: orderTotalCents(row) - promoDiscountCents(row),
     discountCents: promoDiscountCents(row),
-    promoCode: promoDiscountCents(row) > 0 ? "NEWYEAR15" : "",
+    promoCode: promoCodeOf(row),
     status: row.status,
     pickupPhotoUrl,
     deliveryPhotoUrl
@@ -1886,6 +1897,7 @@ const subagentOverviewResponse = import_space_sdk.z.object({
       driverName: import_space_sdk.z.string(),
       totalCents: import_space_sdk.z.number(),
       discountCents: import_space_sdk.z.number(),
+      promoCode: import_space_sdk.z.string(),
       payoutCents: import_space_sdk.z.number(),
       shareCents: import_space_sdk.z.number(),
       deliveredAt: import_space_sdk.z.string().nullable()
@@ -2190,6 +2202,7 @@ const adminOverviewResponse = import_space_sdk.z.object({
       driverName: import_space_sdk.z.string(),
       totalCents: import_space_sdk.z.number(),
       discountCents: import_space_sdk.z.number(),
+      promoCode: import_space_sdk.z.string(),
       feeCents: import_space_sdk.z.number(),
       payoutCents: import_space_sdk.z.number(),
       // The three-way split of the fare: the subagent's 5% of the fare
@@ -3052,7 +3065,7 @@ const Actions = {
     q.cardFeeCents = Math.round(q.discountedFareCents * 0.028) + 50;
     q.totalCents = q.discountedFareCents;
     q.totalCardCents = q.discountedFareCents + q.cardFeeCents;
-    q.promoCode = "NEWYEAR15";
+    q.promoCode = String(args.promoCode ?? "").trim().toUpperCase() || "SG15";
   }
   const collectCents = args.paymentMethod === "Card" ? q.totalCardCents : q.totalCents;
       const referenceNumber = await newPaymentRef(sb);
@@ -4417,6 +4430,7 @@ const Actions = {
         driverName: r.driver_name ?? "",
         totalCents: orderTotalCents(r),
         discountCents: promoDiscountCents(r),
+        promoCode: promoCodeOf(r),
         payoutCents: orderTotalCents(r) - platformFeeCents(orderTotalCents(r)),
         shareCents: subagentShareCents(orderTotalCents(r)),
         deliveredAt: r.delivered_at ?? r.updated_at ?? null
@@ -4999,6 +5013,7 @@ const Actions = {
             driverName: r.driver_name ?? "",
             totalCents,
             discountCents: promoDiscountCents(r),
+            promoCode: promoCodeOf(r),
             feeCents,
             payoutCents,
             subagentName: sub?.full_name ?? "",
