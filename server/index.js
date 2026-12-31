@@ -36,6 +36,15 @@ app.use(express.json({ limit: "20mb" }));
 
 app.get("/api/health", (req, res) => res.json({ ok: true, service: "sg-delivery-staff" }));
 
+// Server-side cron data path (2026-12-31): monthly driver statements +
+// proof-photo cleanup read/delete through this server (which holds the
+// Supabase Secret key in Render env only) because the delivery_* tables
+// are RLS-locked. Both routes require the CRON_SHARED_SECRET header and
+// are disabled (503) until that env var is set. See server/cron-data.js.
+const { cronStatementData, cronPhotoCleanup } = require("./cron-data");
+app.post("/api/cronStatementData", cronStatementData);
+app.post("/api/cronPhotoCleanup", cronPhotoCleanup);
+
 app.post("/api/:action", async (req, res) => {
   const def = Actions[req.params.action];
   if (!def) {
