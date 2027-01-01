@@ -16078,8 +16078,10 @@ function BulkDriverImport({ token, existingPhones, onImported }: {
           plate_number: r.plate_number, mode_of_transport: r.mode_of_transport,
         })),
       });
+      const firstFailure = res.results.find((r) => r.status === "failed" && r.reason);
       setResult(
         `Imported ${res.imported} driver(s) as Pending. Skipped ${res.skippedDuplicate + dupes} duplicate(s), ${res.failed + invalid} failed/invalid.` +
+        (firstFailure ? ` First failure: ${firstFailure.name || firstFailure.phone} — ${firstFailure.reason}` : "") +
         (res.noEmail ? ` ${res.noEmail} imported without email — admin must help them set a password.` : " Drivers set their password via Forgot Password email, then upload documents for approval."),
       );
       setPreview(null); setFileName("");

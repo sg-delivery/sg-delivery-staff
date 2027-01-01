@@ -109,4 +109,35 @@ function validateImportRows(rows, existingPhones) {
   });
 }
 
-module.exports = { MAX_ROWS, VEHICLE_NAMES, canonicalVehicle, normalizePhoneSG, phoneKey, validateImportRows };
+// Build the delivery_drivers insert row for a validated import row.
+// CRITICAL: date_of_birth is a Postgres `date` column — inserting ""
+// fails every row ("invalid input syntax for type date"). Empty
+// optionals go in as null, never "". (2027-01-02 live bug: preview
+// 61 ready, imported 0 — recordToColumns passed dateOfBirth:"".)
+function buildDriverInsertRow(row, referralCode, passwordHash) {
+  return {
+    full_name: row.full_name,
+    surname: null,
+    gender: null,
+    date_of_birth: null,
+    email: row.email || null,
+    home_address: null,
+    postal_code: null,
+    nric_id: null,
+    my_referral_code: referralCode,
+    referred_by: null,
+    mode_of_transport: row.mode_of_transport || null,
+    plate_number: row.plate_number || null,
+    licences: [],
+    job_type: null,
+    bank_name: null,
+    bank_account_number: null,
+    phone: row.phone,
+    subagent_id: null,
+    approved: false,
+    email_verified_at: null,
+    password_hash: passwordHash,
+  };
+}
+
+module.exports = { MAX_ROWS, VEHICLE_NAMES, canonicalVehicle, normalizePhoneSG, phoneKey, validateImportRows, buildDriverInsertRow };
