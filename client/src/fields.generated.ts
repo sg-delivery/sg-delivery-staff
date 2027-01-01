@@ -1171,6 +1171,28 @@ export const FIELDS: Record<string, any> = {
       "required": true
     }
   },
+  "adminImportDrivers": {
+    "token": {
+      "name": "token"
+    },
+    "rows": {
+      "full_name": {
+        "name": "full_name"
+      },
+      "phone": {
+        "name": "phone"
+      },
+      "email": {
+        "name": "email"
+      },
+      "plate_number": {
+        "name": "plate_number"
+      },
+      "mode_of_transport": {
+        "name": "mode_of_transport"
+      }
+    }
+  },
   "adminRejectDriver": {
     "token": {
       "name": "token"
@@ -1300,6 +1322,12 @@ export const FIELDS: Record<string, any> = {
     },
     "jobType": {
       "name": "jobType"
+    },
+    "bankName": {
+      "name": "bankName"
+    },
+    "bankAccount": {
+      "name": "bankAccount"
     }
   },
   "decideProfileRequest": {

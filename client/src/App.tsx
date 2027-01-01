@@ -7601,6 +7601,8 @@ function DriverRecordFormFields({
   lockProfile = false,
   hideBank = false,
   hideOwnReferral = false,
+  optionalVehiclePlate = false,
+  bankAccountReplaceOnly = false,
 }: {
   idPrefix: string;
   value: DriverRecordDraft;
@@ -7608,6 +7610,11 @@ function DriverRecordFormFields({
   lockProfile?: boolean;
   hideBank?: boolean;
   hideOwnReferral?: boolean;
+  // Admin Edit driver: imported drivers may have no vehicle/plate yet.
+  optionalVehiclePlate?: boolean;
+  // Admin Edit driver: full bank account never leaves the server, so
+  // the field starts blank and blank keeps the stored number.
+  bankAccountReplaceOnly?: boolean;
 }) {
   const set = (patch: Partial<DriverRecordDraft>) => onChange({ ...value, ...patch });
   const fid = (name: string) => `${idPrefix}-${name}`;
@@ -7647,7 +7654,7 @@ function DriverRecordFormFields({
           <input {...FIELDS.registerDriver.postalCode} id={fid("postal")} inputMode="numeric" className={recordInputCls} autoComplete="postal-code" placeholder="e.g. 640852" value={value.postalCode} onChange={(e) => set({ postalCode: e.target.value })} />
         </RecordField>
         <RecordField id={fid("nric")} label="NRIC / ID number">
-          <input {...FIELDS.registerDriver.nric} id={fid("nric")} className={recordInputCls} placeholder="NRIC / FIN / ID number" value={value.nric} onChange={(e) => set({ nric: e.target.value })} />
+          <input {...FIELDS.registerDriver.nric} id={fid("nric")} className={recordInputCls} placeholder="NRIC / FIN / ID number — type new number to replace" value={value.nric} onChange={(e) => set({ nric: e.target.value })} />
         </RecordField>
       </fieldset>
 
@@ -7665,9 +7672,9 @@ function DriverRecordFormFields({
 
       <fieldset className="space-y-3" disabled={lockProfile}>
         <legend className="font-display text-base font-extrabold text-[var(--text)]">Mode of Transport</legend>
-        <RecordField id={fid("vehicle")} label="Vehicle type *">
+        <RecordField id={fid("vehicle")} label={optionalVehiclePlate ? "Vehicle type" : "Vehicle type *"}>
           <select id={fid("vehicle")} className={recordInputCls} value={value.vehicle} onChange={(e) => set({ vehicle: e.target.value })}>
-            <option value="">Choose your vehicle type</option>
+            <option value="">{optionalVehiclePlate ? "Not recorded yet" : "Choose your vehicle type"}</option>
             {VEHICLES.map((v) => (
               <option key={v.key} value={v.name}>
                 {v.name}
@@ -7675,7 +7682,7 @@ function DriverRecordFormFields({
             ))}
           </select>
         </RecordField>
-        <RecordField id={fid("plate")} label="Vehicle plate number *">
+        <RecordField id={fid("plate")} label={optionalVehiclePlate ? "Vehicle plate number" : "Vehicle plate number *"}>
           <input {...FIELDS.registerDriver.plate} id={fid("plate")} className={recordInputCls} placeholder="e.g. GBE 1234 A" value={value.plate} onChange={(e) => set({ plate: e.target.value })} />
         </RecordField>
         <RecordField id={fid("licence")} label="Qualified Driving Licences">
@@ -7719,8 +7726,8 @@ function DriverRecordFormFields({
             ))}
           </select>
         </RecordField>
-        <RecordField id={fid("bankacct")} label="Bank account number">
-          <input {...FIELDS.registerDriver.bankAccount} id={fid("bankacct")} inputMode="numeric" className={recordInputCls} placeholder="Your bank account number" value={value.bankAccount} onChange={(e) => set({ bankAccount: e.target.value })} />
+        <RecordField id={fid("bankacct")} label={bankAccountReplaceOnly ? "Bank account number (type new number to replace)" : "Bank account number"}>
+          <input {...FIELDS.registerDriver.bankAccount} id={fid("bankacct")} inputMode="numeric" className={recordInputCls} placeholder={bankAccountReplaceOnly ? "Leave blank to keep current account" : "Your bank account number"} value={value.bankAccount} onChange={(e) => set({ bankAccount: e.target.value })} />
         </RecordField>
       </fieldset>
       )}
@@ -9203,6 +9210,7 @@ function AdminDriverCard({
       </div>
       {open && (
         <div>
+          <AdminDriverProfileEditor token={token} driver={d} onChanged={onChanged} />
           <AdminDriverFullDetails driver={d} />
           <AdminDriverSubagentPicker token={token} driverId={d.id} currentSubagentId={d.subagentId} subagents={subagents} onSaved={onChanged} />
           <DriverJobUnlockEditor
@@ -9211,7 +9219,6 @@ function AdminDriverCard({
             saveUnlocks={async (unlocked) => await api.setDriverJobTypeUnlocks({ token, driverId: d.id, unlocked })}
             onSaved={onChanged}
           />
-          <AdminDriverProfileEditor token={token} driver={d} />
           <AdminDriverCpfEditor
             key={`${d.id}-${d.dateOfBirth}-${d.cpfOptIn === true}`}
             token={token}
@@ -14143,9 +14150,11 @@ function AdminDriverProfileHistory({
 function AdminDriverProfileEditor({
   token,
   driver,
+  onChanged,
 }: {
   token: string;
   driver: AdminDriver;
+  onChanged?: () => void;
 }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -14172,11 +14181,14 @@ function AdminDriverProfileEditor({
         plate: rec.plate,
         licenceClasses: rec.licenceClasses,
         jobType: rec.jobType,
+        bankName: rec.bankName,
+        bankAccount: rec.bankAccount,
       }),
     onSuccess: () => {
       setError("");
       setSaved(true);
       void queryClient.invalidateQueries({ queryKey: ["admin-overview"] });
+      onChanged?.();
     },
     onError: (e) => {
       setSaved(false);
@@ -14220,12 +14232,17 @@ function AdminDriverProfileEditor({
       setError("Enter the driver's phone number.");
       return;
     }
-    if (!draft.vehicle) {
-      setError("Choose the driver's mode of transport (vehicle type).");
+    const phoneDigits = draft.phone.replace(/[^\d]/g, "").replace(/^65(?=\d{8}$)/, "");
+    if (!/^[689]\d{7}$/.test(phoneDigits)) {
+      setError("Phone number is not a valid Singapore number (8 digits starting 6, 8 or 9).");
       return;
     }
-    if (!draft.plate.trim()) {
-      setError("Enter the driver's vehicle plate number.");
+    if (draft.email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(draft.email.trim())) {
+      setError("Email address looks wrong.");
+      return;
+    }
+    if (draft.postalCode.trim() && !/^\d{6}$/.test(draft.postalCode.trim())) {
+      setError("Postal code must be 6 digits (or leave it blank).");
       return;
     }
     setError("");
@@ -14234,40 +14251,43 @@ function AdminDriverProfileEditor({
   return (
     <div className="mt-3 border-t border-[var(--border)] pt-3">
       <div className="flex items-center justify-between gap-2">
-        <p className="text-sm font-semibold text-[var(--text)]">Driver profile</p>
+        <p className="text-sm font-semibold text-[var(--text)]">Edit driver</p>
         <button
           type="button"
           onClick={toggleOpen}
           aria-expanded={open}
           className="shrink-0 rounded-full border border-[var(--border)] px-4 py-1.5 font-display text-sm font-extrabold text-[var(--text)]"
         >
-          {open ? "Close" : "Edit profile"}
+          {open ? "Close" : "Edit driver"}
         </button>
       </div>
       <p className="mt-0.5 text-xs text-[var(--dim)]">
-        Drivers can&rsquo;t edit their own profile after sign-up — changes are made here,
-        usually from a profile-change request above.
+        Key in the driver&rsquo;s address, vehicle and everything else here.
+        Vehicle and plate can stay blank until the driver has them.
       </p>
       {open && draft && (
         <div className="mt-3">
           <DriverRecordFormFields
             idPrefix={`admin-driver-${driver.id}`}
             value={draft}
-            hideBank
+            optionalVehiclePlate
+            bankAccountReplaceOnly
             onChange={(next) => {
               setDraft(next);
               setSaved(false);
             }}
           />
           <p className="mt-3 text-xs text-[var(--dim)]">
-            Bank on file: {driver.bankName || "no bank set"} — bank details are the
-            driver&rsquo;s own to edit and are never changed here.
+            Bank on file: {driver.bankName || "no bank set"}
+            {driver.bankAccountMasked ? ` · ${driver.bankAccountMasked}` : ""} — the full
+            account number and NRIC are never shown; type a new one above only to replace it,
+            blank keeps the current one.
           </p>
           {error && (
             <p role="alert" className="mt-2 rounded-[var(--radius)] bg-red-50 px-3 py-2.5 text-sm font-medium text-red-700 dark:bg-red-950 dark:text-red-300">{error}</p>
           )}
           {saved && (
-            <p className="mt-2 text-sm font-medium text-emerald-700 dark:text-emerald-300">Profile saved.</p>
+            <p className="mt-2 text-sm font-medium text-emerald-700 dark:text-emerald-300">Driver saved.</p>
           )}
           <button
             type="button"
@@ -14275,7 +14295,7 @@ function AdminDriverProfileEditor({
             disabled={save.isPending}
             className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2 font-display text-sm font-extrabold text-white disabled:opacity-50"
           >
-            {save.isPending ? "Saving…" : "Save profile"}
+            {save.isPending ? "Saving…" : "Save driver"}
           </button>
         </div>
       )}
