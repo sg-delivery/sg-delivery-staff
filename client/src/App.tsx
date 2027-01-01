@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { SafeAreaTopScrim, fileToBase64 } from "./space-shims";
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
+import { parseImportFile, previewRows, TEMPLATE_CSV, type PreviewRow } from "./driverImport";
 import { RouteMap, type RoutePlace } from "./RouteMap";
 import { FleetMap, FleetMapPicker } from "./FleetMap";
 import vehicleMotorcycleImg from "./assets/vehicle-motorcycle.png";
@@ -16024,6 +16025,142 @@ function AdminMissionsPromos({ token }: { token: string }) {
 // control; App owns the state and keeps it on the device.
 type AdminBackground = "dark" | "light";
 
+// Bulk driver import (Excel .xlsx / CSV) on the Admin Drivers tab:
+// pick file -> preview (valid / duplicate-skip / invalid with reason)
+// -> Import button sends only valid rows. Imported drivers are
+// Pending until approved after documents; they set their own
+// password via Forgot Password email. NRIC/address/DOB columns
+// refuse the file (see driverImport.ts).
+function BulkDriverImport({ token, existingPhones, onImported }: {
+  token: string;
+  existingPhones: string[];
+  onImported: () => void;
+}) {
+  const [preview, setPreview] = useState<PreviewRow[] | null>(null);
+  const [fileName, setFileName] = useState("");
+  const [error, setError] = useState("");
+  const [result, setResult] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const downloadTemplate = () => {
+    const url = URL.createObjectURL(new Blob([TEMPLATE_CSV], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "sg-delivery-driver-import-template.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const onFile = async (file: File | undefined) => {
+    setError(""); setResult(""); setPreview(null);
+    if (!file) return;
+    setFileName(file.name);
+    try {
+      const rows = await parseImportFile(file);
+      if (rows.length > 500) throw new Error("Too many rows — import at most 500 drivers per file.");
+      setPreview(previewRows(rows, existingPhones));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not read that file.");
+    }
+  };
+
+  const valid = (preview ?? []).filter((r) => r.status === "valid");
+  const dupes = (preview ?? []).filter((r) => r.status === "duplicate").length;
+  const invalid = (preview ?? []).filter((r) => r.status === "invalid").length;
+
+  const doImport = async () => {
+    setBusy(true); setError("");
+    try {
+      const res = await api.adminImportDrivers({
+        token,
+        rows: valid.map((r) => ({
+          full_name: r.full_name, phone: r.phone, email: r.email,
+          plate_number: r.plate_number, mode_of_transport: r.mode_of_transport,
+        })),
+      });
+      setResult(
+        `Imported ${res.imported} driver(s) as Pending. Skipped ${res.skippedDuplicate + dupes} duplicate(s), ${res.failed + invalid} failed/invalid.` +
+        (res.noEmail ? ` ${res.noEmail} imported without email — admin must help them set a password.` : " Drivers set their password via Forgot Password email, then upload documents for approval."),
+      );
+      setPreview(null); setFileName("");
+      onImported();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Import failed. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-label="Bulk import drivers" className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <h3 className="font-display text-lg font-extrabold text-[var(--text)]">Upload drivers from Excel</h3>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Upload an Excel (.xlsx) or CSV file with columns full_name, phone, email, plate_number,
+        mode_of_transport. No NRIC, home address or date of birth columns. Imported drivers stay
+        Pending until you approve them after documents.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <label className="cursor-pointer rounded-full bg-[var(--accent)] px-4 py-2 font-display text-sm font-extrabold text-white">
+          Choose Excel / CSV file
+          <input
+            type="file"
+            accept=".xlsx,.csv,.txt"
+            className="hidden"
+            onChange={(e) => void onFile(e.target.files?.[0])}
+          />
+        </label>
+        <button type="button" onClick={downloadTemplate} className="rounded-full bg-neutral-800 px-4 py-2 font-display text-sm font-extrabold text-white dark:bg-neutral-700">
+          Download template (CSV)
+        </button>
+      </div>
+      {fileName && <p className="mt-2 text-sm font-semibold text-[var(--text)]">{fileName}</p>}
+      {error && <p className="mt-2 text-sm font-semibold text-red-600">{error}</p>}
+      {result && <p className="mt-2 text-sm font-semibold text-[var(--text)]">{result}</p>}
+      {preview && (
+        <div className="mt-3">
+          <p className="text-sm font-semibold text-[var(--text)]">
+            {valid.length} ready to import · {dupes} duplicate (skip) · {invalid} invalid
+          </p>
+          <div className="mt-2 max-h-80 overflow-auto rounded-xl border border-[var(--border)]">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="bg-[var(--surface-alt)]">
+                  <th className="px-3 py-2">Name</th><th className="px-3 py-2">Phone</th>
+                  <th className="px-3 py-2">Email</th><th className="px-3 py-2">Plate</th>
+                  <th className="px-3 py-2">Vehicle</th><th className="px-3 py-2">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.map((r, i) => (
+                  <tr key={i} className="border-t border-[var(--border)]">
+                    <td className="px-3 py-2">{r.full_name}</td>
+                    <td className="px-3 py-2">{r.phone}</td>
+                    <td className="px-3 py-2">{r.email || "—"}</td>
+                    <td className="px-3 py-2">{r.plate_number}</td>
+                    <td className="px-3 py-2">{r.mode_of_transport}</td>
+                    <td className="px-3 py-2">
+                      {r.status === "valid" ? "✅ Ready" : r.status === "duplicate" ? "⏭️ Skip duplicate" : "❌ Invalid"}
+                      {r.reason ? <span className="block text-xs text-[var(--dim)]">{r.reason}</span> : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            type="button"
+            disabled={busy || valid.length === 0}
+            onClick={() => void doImport()}
+            className="mt-3 rounded-full bg-[var(--accent)] px-5 py-2.5 font-display text-sm font-extrabold text-white disabled:opacity-50"
+          >
+            {busy ? "Importing…" : `Import ${valid.length} driver(s)`}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AdminPage({
   username,
   token,
@@ -16597,6 +16734,11 @@ function AdminPage({
             pills={[]}
             activePill={driverFilter}
             onPillChange={setDriverFilter}
+          />
+          <BulkDriverImport
+            token={token}
+            existingPhones={data.drivers.map((d) => d.phone)}
+            onImported={() => void queryClient.invalidateQueries({ queryKey: ["admin-overview"] })}
           />
           <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Filter drivers by status">
             {([
