@@ -5511,7 +5511,7 @@ const Actions = {
     }
   }),
   adminImportDrivers: (0, import_space_sdk.defineAction)({
-    description: "Bulk-imports drivers from an Excel/CSV file parsed in the Admin Drivers tab (full_name, phone, email, plate_number, mode_of_transport). Admin-only. Every row is re-validated server-side; duplicates by phone (in file or already registered) are skipped, invalid rows fail with a reason, NRIC/address/date-of-birth fields are rejected. Imported drivers are Pending (approved=false) until admin approves after documents, with a random unusable password — the driver sets their own password via Forgot Password email (no email = admin must help). Cap 500 rows per file.",
+    description: "Bulk-imports drivers from an Excel/CSV file parsed in the Admin Drivers tab (only full_name + phone required; email, plate_number, mode_of_transport optional). Admin-only. Every row is re-validated server-side; duplicates by phone (in file or already registered) are skipped, invalid rows fail with a reason, NRIC/address/date-of-birth fields are rejected. Imported drivers are Pending (approved=false) until admin approves after documents, with a random unusable password — the driver sets their own password via Forgot Password email (no email = admin must help). Cap 500 rows per file.",
     request: import_space_sdk.z.object({
       token: import_space_sdk.z.string().trim().min(1),
       rows: import_space_sdk.z.array(import_space_sdk.z.object({

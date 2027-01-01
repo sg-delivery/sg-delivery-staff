@@ -51,3 +51,23 @@ test("forbidden columns rejected", () => {
   assert.equal(out[0].status, "invalid");
   assert.match(out[0].reason, /not accepted/);
 });
+
+test("name + phone only is valid (plate/vehicle/email optional)", () => {
+  const out = validateImportRows(
+    [{ full_name: "Name Only", phone: "91234567" },
+     { full_name: "Blank Optionals", phone: "81234567", email: "", plate_number: "", mode_of_transport: "" }],
+    [],
+  );
+  assert.equal(out[0].status, "valid");
+  assert.equal(out[0].row.plate_number, "");
+  assert.equal(out[0].row.mode_of_transport, "");
+  assert.equal(out[1].status, "valid");
+});
+
+test("reg_ic / full_address fields rejected", () => {
+  for (const extra of [{ reg_ic: "S1234567A" }, { full_address: "1 Test Road" }]) {
+    const out = validateImportRows([{ full_name: "X", phone: "91234567", ...extra }], []);
+    assert.equal(out[0].status, "invalid");
+    assert.match(out[0].reason, /not accepted/);
+  }
+});

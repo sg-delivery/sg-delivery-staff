@@ -32,8 +32,8 @@ const VEHICLE_ALIASES = {
 };
 
 const FORBIDDEN_KEYS = [
-  "nric", "nric_id", "nricid", "fin", "ic", "ic_number", "identity",
-  "home_address", "homeaddress", "address", "postal_code", "postalcode",
+  "nric", "nric_id", "nricid", "fin", "ic", "ic_number", "identity", "reg_ic",
+  "home_address", "homeaddress", "full_address", "address", "postal_code", "postalcode",
   "date_of_birth", "dateofbirth", "dob", "birth",
 ];
 
@@ -61,7 +61,7 @@ function phoneKey(raw) {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-// Validate parsed rows: [{full_name, phone, email, plate_number,
+// Validate parsed rows: [{full_name, phone, email?, plate_number?,
 // mode_of_transport}] (strings). existingPhones = phones already in
 // delivery_drivers. Returns one result per row:
 // {index, status: "valid"|"duplicate"|"invalid", reason, row}
@@ -87,9 +87,7 @@ function validateImportRows(rows, existingPhones) {
     if (!phone) problems.push("phone is not a valid Singapore number");
     if (email && !EMAIL_RE.test(email)) problems.push("email looks wrong");
     if (email.length > 120) problems.push("email is too long");
-    if (!plate) problems.push("plate number is empty");
     if (plate.length > 20) problems.push("plate number is too long");
-    if (vehicle === "") problems.push("vehicle type is empty");
     if (vehicle === null) problems.push(`vehicle "${String(r.mode_of_transport).trim()}" is not one of: ${VEHICLE_NAMES.join(", ")}`);
     if (problems.length) {
       return { index, status: "invalid", reason: problems.join("; "), row: null };
