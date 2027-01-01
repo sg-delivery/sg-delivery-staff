@@ -21,9 +21,10 @@ export const TEMPLATE_CSV =
 
 const HEADER_ALIASES: Record<string, keyof ImportRow> = {
   full_name: "full_name", fullname: "full_name", name: "full_name",
-  driver_name: "full_name", driver: "full_name",
+  driver_name: "full_name", driver: "full_name", debtor: "full_name",
   phone: "phone", phone_number: "phone", mobile: "phone",
   mobile_number: "phone", contact: "phone", contact_number: "phone", hp: "phone",
+  d_contact: "phone",
   email: "email", email_address: "email", e_mail: "email",
   plate_number: "plate_number", plate: "plate_number",
   vehicle_plate: "plate_number", vehicle_number: "plate_number",
@@ -34,8 +35,8 @@ const HEADER_ALIASES: Record<string, keyof ImportRow> = {
 };
 
 const FORBIDDEN_HEADERS = new Set([
-  "nric", "nric_id", "nricid", "fin", "ic", "ic_number", "identity",
-  "home_address", "homeaddress", "address", "postal_code", "postalcode",
+  "nric", "nric_id", "nricid", "fin", "ic", "ic_number", "identity", "reg_ic",
+  "home_address", "homeaddress", "full_address", "address", "postal_code", "postalcode",
   "date_of_birth", "dateofbirth", "dob", "birth",
 ]);
 
@@ -63,11 +64,11 @@ export function gridToRows(grid: string[][]): ImportRow[] {
     plate_number: colFor("plate_number"),
     mode_of_transport: colFor("mode_of_transport"),
   };
-  const missing = (["full_name", "phone", "plate_number", "mode_of_transport"] as const)
+  const missing = (["full_name", "phone"] as const)
     .filter((f) => cols[f] < 0);
   if (missing.length) {
     throw new Error(
-      `Missing column(s): ${missing.join(", ")}. Use the template — columns are full_name, phone, email, plate_number, mode_of_transport.`,
+      `Missing column(s): ${missing.join(", ")}. Only full_name and phone are required — email, plate_number and mode_of_transport are optional.`,
     );
   }
   const cell = (row: string[], i: number) => (i < 0 ? "" : String(row[i] ?? "").trim());
@@ -193,10 +194,8 @@ export function previewRows(rows: ImportRow[], existingPhones: string[]): Previe
     if (!r.full_name.trim()) problems.push("name is empty");
     if (!validSgPhone(r.phone)) problems.push("phone is not a valid Singapore number");
     if (r.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim())) problems.push("email looks wrong");
-    if (!r.plate_number.trim()) problems.push("plate number is empty");
     const veh = r.mode_of_transport.trim().toLowerCase().replace(/\s+/g, " ");
-    if (!veh) problems.push("vehicle type is empty");
-    else if (!VEHICLES_OK.has(veh)) problems.push(`vehicle "${r.mode_of_transport.trim()}" not recognised`);
+    if (veh && !VEHICLES_OK.has(veh)) problems.push(`vehicle "${r.mode_of_transport.trim()}" not recognised`);
     if (problems.length) return { ...r, status: "invalid" as const, reason: problems.join("; ") };
     const key = phoneKey(r.phone);
     if (existing.has(key)) return { ...r, status: "duplicate" as const, reason: "phone already registered — skip" };

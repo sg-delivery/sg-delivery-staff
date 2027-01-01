@@ -16095,8 +16095,9 @@ function BulkDriverImport({ token, existingPhones, onImported }: {
     <section aria-label="Bulk import drivers" className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <h3 className="font-display text-lg font-extrabold text-[var(--text)]">Upload drivers from Excel</h3>
       <p className="mt-1 text-sm text-[var(--dim)]">
-        Upload an Excel (.xlsx) or CSV file with columns full_name, phone, email, plate_number,
-        mode_of_transport. No NRIC, home address or date of birth columns. Imported drivers stay
+        Upload an Excel (.xlsx) or CSV file. Only full_name and phone are required — email,
+        plate_number and mode_of_transport are optional. No NRIC, home address or date of birth
+        columns. Imported drivers stay
         Pending until you approve them after documents.
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
