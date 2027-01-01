@@ -40,6 +40,7 @@ var localstore = require("./localstore");
 var autoCancel = require("./auto-cancel");
 var cpf = require("./cpf");
 var driverImport = require("./driver-import");
+var driverEdit = require("./driver-edit");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -5762,11 +5763,17 @@ const Actions = {
     }
   }),
   adminUpdateDriverProfile: (0, import_space_sdk.defineAction)({
-    description: "Saves the Admin page's edits to one driver's profile record in Supabase (personal details, referral codes, transport, licence, job type) \u2014 drivers can't edit their own profile after sign-up, so the admin applies changes for them, usually from a profile-change request. The driver's bank details and password are never touched by this action. Before the new values are saved, the previous values are kept in the driver's profile history (shown on the Admin Drivers tab), so the old record is never lost. Requires a live admin session token.",
+    description: "Saves the Admin page's edits to one driver's profile record in Supabase (personal details, referral codes, transport, licence, job type) \u2014 drivers can't edit their own profile after sign-up, so the admin applies changes for them, usually from a profile-change request. Bank name is editable; the bank account number and NRIC are replace-only (masked/blank keeps the stored value, typing a new one replaces it) and the password is never touched. Vehicle and plate may stay blank for imported drivers; blank optionals save as null. Phone must be a valid Singapore number unique vs other drivers. Before the new values are saved, the previous values are kept in the driver's profile history (shown on the Admin Drivers tab), so the old record is never lost. Requires a live admin session token.",
     request: import_space_sdk.z.object({
       token: import_space_sdk.z.string().min(1).max(200),
       driverId: import_space_sdk.z.number().int().positive(),
-      ...driverProfileFields
+      ...driverProfileFields,
+      // Admin edit only: imported drivers may not have a vehicle/plate
+      // yet, so both may stay blank here (sign-up still requires them).
+      vehicle: import_space_sdk.z.string().trim().max(80).default(""),
+      plate: import_space_sdk.z.string().trim().max(20).default(""),
+      bankName: import_space_sdk.z.string().trim().max(80).default(""),
+      bankAccount: import_space_sdk.z.string().trim().max(40).default("")
     }),
     response: driverAccountResponse,
     async handler(ctx, args) {
@@ -5776,21 +5783,13 @@ const Actions = {
       if (!row) {
         throw new Error("That driver account no longer exists.");
       }
-      const phone = normalizePhone(args.phone);
-      if (phone !== row.phone) {
-        const clash = await fetchDriverByPhone(sb, phone);
-        if (clash) {
-          throw new Error("That phone number is already used by another driver account.");
-        }
+      const others = await sb.select("delivery_drivers", "select=id,phone&limit=5000");
+      const { errors, columns } = driverEdit.buildDriverUpdate(
+        args, row, others.filter((d) => d.id !== args.driverId).map((d) => d.phone));
+      if (errors.length) {
+        throw new Error(errors.join(" "));
       }
-      const columns = profileToColumns(args);
-      // The overview only sends the masked NRIC; saving it back would
-      // destroy the real number, so a masked value keeps the stored one.
-      if (/^\u2022/.test(String(columns.nric_id ?? ""))) columns.nric_id = row.nric_id ?? "";
-      const updated = await sb.update("delivery_drivers", `id=eq.${args.driverId}`, {
-        ...columns,
-        phone
-      });
+      const updated = await sb.update("delivery_drivers", `id=eq.${args.driverId}`, columns);
       const next = updated[0];
       if (!next) throw new Error("Could not save the driver's profile. Please try again.");
       await recordDriverProfileHistory(ctx, row, next, "admin");
