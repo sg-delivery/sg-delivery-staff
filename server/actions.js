@@ -39,6 +39,7 @@ var import_inference = require("./inference");
 var localstore = require("./localstore");
 var autoCancel = require("./auto-cancel");
 var cpf = require("./cpf");
+var driverImport = require("./driver-import");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -5507,6 +5508,96 @@ const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true };
+    }
+  }),
+  adminImportDrivers: (0, import_space_sdk.defineAction)({
+    description: "Bulk-imports drivers from an Excel/CSV file parsed in the Admin Drivers tab (full_name, phone, email, plate_number, mode_of_transport). Admin-only. Every row is re-validated server-side; duplicates by phone (in file or already registered) are skipped, invalid rows fail with a reason, NRIC/address/date-of-birth fields are rejected. Imported drivers are Pending (approved=false) until admin approves after documents, with a random unusable password — the driver sets their own password via Forgot Password email (no email = admin must help). Cap 500 rows per file.",
+    request: import_space_sdk.z.object({
+      token: import_space_sdk.z.string().trim().min(1),
+      rows: import_space_sdk.z.array(import_space_sdk.z.object({
+        full_name: import_space_sdk.z.string().max(200).default(""),
+        phone: import_space_sdk.z.string().max(40).default(""),
+        email: import_space_sdk.z.string().max(200).default(""),
+        plate_number: import_space_sdk.z.string().max(40).default(""),
+        mode_of_transport: import_space_sdk.z.string().max(60).default("")
+      }).passthrough()).max(500)
+    }),
+    response: import_space_sdk.z.object({
+      ok: import_space_sdk.z.literal(true),
+      imported: import_space_sdk.z.number(),
+      skippedDuplicate: import_space_sdk.z.number(),
+      failed: import_space_sdk.z.number(),
+      noEmail: import_space_sdk.z.number(),
+      results: import_space_sdk.z.array(import_space_sdk.z.object({
+        index: import_space_sdk.z.number(),
+        name: import_space_sdk.z.string(),
+        phone: import_space_sdk.z.string(),
+        status: import_space_sdk.z.string(),
+        reason: import_space_sdk.z.string()
+      }))
+    }),
+    async handler(ctx, args) {
+      const sb = await (0, import_supabase.requireSupabase)(ctx);
+      await requireAdminSession(sb, args.token);
+      if (args.rows.length > driverImport.MAX_ROWS) {
+        throw new Error(`Too many rows — import at most ${driverImport.MAX_ROWS} drivers per file.`);
+      }
+      const existing = await sb.select("delivery_drivers", "select=phone&limit=5000");
+      const checked = driverImport.validateImportRows(args.rows, existing.map((d) => d.phone));
+      const results = [];
+      let imported = 0, skippedDuplicate = 0, failed = 0, noEmail = 0;
+      for (const item of checked) {
+        const raw = args.rows[item.index] ?? {};
+        const base = { index: item.index, name: String(raw.full_name ?? ""), phone: String(raw.phone ?? "") };
+        if (item.status === "duplicate") {
+          skippedDuplicate++;
+          results.push({ ...base, status: "duplicate", reason: item.reason });
+          continue;
+        }
+        if (item.status !== "valid") {
+          failed++;
+          results.push({ ...base, status: "failed", reason: item.reason });
+          continue;
+        }
+        try {
+          const r = item.row;
+          const referralCode = await newReferralCode(sb, r.full_name, "");
+          const randomBytes = new Uint8Array(24);
+          crypto.getRandomValues(randomBytes);
+          const randomPassword = Array.from(randomBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+          const insertRow = {
+            ...recordToColumns({
+              name: r.full_name, surname: "", gender: "", dateOfBirth: "",
+              email: r.email, homeAddress: "", postalCode: "", nric: "",
+              referralCode, referredBy: "", vehicle: r.mode_of_transport,
+              plate: r.plate_number, licenceClasses: "", jobType: "",
+              bankName: "", bankAccount: ""
+            }),
+            phone: r.phone,
+            subagent_id: null,
+            // Pending until admin approves after documents — never auto-approve.
+            approved: false,
+            email_verified_at: null,
+            password_hash: await hashPassword(r.phone, randomPassword)
+          };
+          try {
+            await sb.insert("delivery_drivers", insertRow);
+          } catch (e) {
+            // email_verified_at column may not exist on older schemas.
+            if (!/email_verified_at/i.test(e instanceof Error ? e.message : "")) throw e;
+            const { email_verified_at, ...withoutVerified } = insertRow;
+            await sb.insert("delivery_drivers", withoutVerified);
+          }
+          imported++;
+          if (!r.email) noEmail++;
+          results.push({ ...base, phone: r.phone, status: "imported", reason: item.reason });
+        } catch (e) {
+          failed++;
+          results.push({ ...base, status: "failed", reason: e instanceof Error ? e.message : "Import failed for this row." });
+        }
+      }
+      ctx.invalidateQueries();
+      return { ok: true, imported, skippedDuplicate, failed, noEmail, results };
     }
   }),
   adminRejectDriver: (0, import_space_sdk.defineAction)({
