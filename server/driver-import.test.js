@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { normalizePhoneSG, canonicalVehicle, validateImportRows } = require("./driver-import");
+const { normalizePhoneSG, canonicalVehicle, validateImportRows, buildDriverInsertRow } = require("./driver-import");
 
 test("phone normalisation", () => {
   assert.equal(normalizePhoneSG("9123 4567"), "+6591234567");
@@ -70,4 +70,27 @@ test("reg_ic / full_address fields rejected", () => {
     assert.equal(out[0].status, "invalid");
     assert.match(out[0].reason, /not accepted/);
   }
+});
+
+test("insert row: name+phone only, empty optionals are null (date column)", () => {
+  const row = buildDriverInsertRow(
+    { full_name: "Name Only", phone: "+6591234567", email: "", plate_number: "", mode_of_transport: "" },
+    "name12345", "hash");
+  assert.equal(row.date_of_birth, null); // "" breaks Postgres date column
+  assert.equal(row.email, null);
+  assert.equal(row.plate_number, null);
+  assert.equal(row.mode_of_transport, null);
+  assert.equal(row.nric_id, null);
+  assert.equal(row.approved, false);
+  assert.equal(row.phone, "+6591234567");
+  assert.ok(!Object.values(row).includes(""));
+});
+
+test("insert row: filled optionals kept", () => {
+  const row = buildDriverInsertRow(
+    { full_name: "Tan", phone: "+6591234567", email: "t@example.com", plate_number: "GBE1A", mode_of_transport: "Car" },
+    "tan12345", "hash");
+  assert.equal(row.email, "t@example.com");
+  assert.equal(row.plate_number, "GBE1A");
+  assert.equal(row.mode_of_transport, "Car");
 });

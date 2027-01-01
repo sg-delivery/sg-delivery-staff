@@ -5565,21 +5565,10 @@ const Actions = {
           const randomBytes = new Uint8Array(24);
           crypto.getRandomValues(randomBytes);
           const randomPassword = Array.from(randomBytes).map((b) => b.toString(16).padStart(2, "0")).join("");
-          const insertRow = {
-            ...recordToColumns({
-              name: r.full_name, surname: "", gender: "", dateOfBirth: "",
-              email: r.email, homeAddress: "", postalCode: "", nric: "",
-              referralCode, referredBy: "", vehicle: r.mode_of_transport,
-              plate: r.plate_number, licenceClasses: "", jobType: "",
-              bankName: "", bankAccount: ""
-            }),
-            phone: r.phone,
-            subagent_id: null,
-            // Pending until admin approves after documents — never auto-approve.
-            approved: false,
-            email_verified_at: null,
-            password_hash: await hashPassword(r.phone, randomPassword)
-          };
+          // buildDriverInsertRow: empty optionals as null — date_of_birth
+          // is a date column, "" fails every insert (2027-01-02 bug).
+          const insertRow = driverImport.buildDriverInsertRow(
+            r, referralCode, await hashPassword(r.phone, randomPassword));
           try {
             await sb.insert("delivery_drivers", insertRow);
           } catch (e) {
