@@ -7,11 +7,28 @@
 // zod schema the caller passes. Without LLM_API_KEY it throws, and the
 // caller (maybeAiReply) posts its honest fallback message and flags the
 // conversation for the admin — exactly like the other standalone apps.
+// Tolerant LLM env parsing: values pasted into Render by hand may carry
+// surrounding backticks/quotes/spaces, a bare "openrouter.ai" base URL, or
+// an OpenRouter key missing its "sk-or-v1-" prefix. Normalize here so the
+// admin does not have to type long URLs exactly. Never log the key.
+function cleanEnvValue(v) {
+  return String(v || '').trim().replace(/^[`'"]+/, '').replace(/[`'"]+$/, '').trim();
+}
+function normalizeLlmConfig(env) {
+  const rawBase = cleanEnvValue(env.LLM_BASE_URL);
+  const model = cleanEnvValue(env.LLM_MODEL) || 'gpt-4o-mini';
+  const baseUrl = /openrouter\.ai/i.test(rawBase)
+    ? 'https://openrouter.ai/api/v1'
+    : (rawBase.replace(/\/+$/, '') || 'https://api.openai.com/v1');
+  let apiKey = cleanEnvValue(env.LLM_API_KEY);
+  const isOpenRouter = baseUrl.includes('openrouter.ai') || /^openrouter\//i.test(model);
+  if (isOpenRouter && /^[0-9a-f]{64}$/i.test(apiKey)) apiKey = 'sk-or-v1-' + apiKey;
+  return { apiKey, baseUrl, model };
+}
+
 async function completeInference(prompt, { system, schema } = {}) {
-  const apiKey = (process.env.LLM_API_KEY || "").trim();
+  const { apiKey, baseUrl, model } = normalizeLlmConfig(process.env);
   if (!apiKey) throw new Error("LLM_API_KEY is not configured");
-  const baseUrl = (process.env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
-  const model = process.env.LLM_MODEL || "gpt-4o-mini";
 
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 12_000); // 12s cap: caller posts one holding reply instead of stalling the chat
@@ -72,4 +89,4 @@ async function completeInference(prompt, { system, schema } = {}) {
   return parsed;
 }
 
-module.exports = { completeInference };
+module.exports = { completeInference, normalizeLlmConfig, cleanEnvValue };
