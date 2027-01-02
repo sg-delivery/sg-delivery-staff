@@ -73,3 +73,28 @@ test("suggested drafts match conversation type, max 3, no invented facts", () =>
   assert.ok(generic.length >= 1 && generic.length <= 3);
   assert.ok(!/SG-\d/.test(generic.map((d) => d.text).join(" ")));
 });
+
+test("AI Security desk: blocked IP is needs-you and tops urgent list", () => {
+  const s = buildAiOffice({
+    orders: [], drivers: [], conversations: [], stats: {},
+    security: { blockedCount: 2, failedLoginsLastHour: 14, suspiciousLastHour: 3 },
+    now: NOW,
+  });
+  const desk = s.desks.find((d) => d.key === "security");
+  assert.equal(desk.status, "needs-you");
+  assert.equal(desk.count, 2);
+  assert.match(desk.bubble, /Blocked 2 bad IPs/);
+  assert.equal(s.urgent[0].key, "security");
+  assert.equal(s.allClear, false);
+});
+
+test("AI Security desk: quiet guard is all-clear, failed logins working", () => {
+  const quiet = buildAiOffice({ orders: [], drivers: [], conversations: [], stats: {}, security: {}, now: NOW });
+  assert.equal(quiet.desks.find((d) => d.key === "security").status, "all-clear");
+  assert.equal(quiet.allClear, true);
+  const busy = buildAiOffice({
+    orders: [], drivers: [], conversations: [], stats: {},
+    security: { blockedCount: 0, failedLoginsLastHour: 5, suspiciousLastHour: 0 }, now: NOW,
+  });
+  assert.equal(busy.desks.find((d) => d.key === "security").status, "working");
+});
