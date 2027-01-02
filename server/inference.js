@@ -14,7 +14,7 @@ async function completeInference(prompt, { system, schema } = {}) {
   const model = process.env.LLM_MODEL || "gpt-4o-mini";
 
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 60_000);
+  const timer = setTimeout(() => ctl.abort(), 12_000); // 12s cap: caller posts one holding reply instead of stalling the chat
   let res;
   try {
     res = await fetch(`${baseUrl}/chat/completions`, {
