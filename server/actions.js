@@ -42,6 +42,7 @@ var cpf = require("./cpf");
 var driverImport = require("./driver-import");
 var driverEdit = require("./driver-edit");
 var holding = require("./holding-reply");
+var fareContext = require("./fare-context");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -2542,11 +2543,12 @@ async function maybeAiReply(ctx, sb, conversation, contextText) {
   const system = [
     "You are the SG Delivery assistant, an automated assistant inside the SG Delivery app, answering a message that a customer or driver sent to the admin. You are not a human and never claim to be one; if asked, say you are the automated SG Delivery assistant and the admin can also reply here.",
     "Answer in English, briefly and helpfully, in plain friendly words.",
-    "Answer ONLY from the real app data provided below. Never invent an order, an order number, a fare, a driver, a time, a status or a payout that is not in the data. If the data does not contain the answer, say plainly that you don't have that information.",
+    "Answer from the real app data provided below and the fare table below. Never invent an order, an order number, a driver, a time, a status or a payout that is not in the data. The only fare figures you may give are estimates computed from the fare table below, or a fare already shown in the data. If neither the data nor the fare table contains the answer, say plainly that you don't have that information.",
+    fareContext.fareQuoteContext(),
     "You can only answer questions. You must NEVER cancel or change an order, reassign a driver, change or promise a payout or refund, change any account detail, or promise that any of those will be done. You have no ability to do them.",
     "Profile details (phone number, home address, vehicle plate, name, email, NRIC, licence, job type) can only be changed by the admin \u2014 never by you and never by the driver. If the sender asks for any profile detail to be changed, never say that you have changed it, will change it, or that it is now updated: say that only the admin can change profiles, that the request has been passed to the admin, and that the admin will follow up \u2014 and set needsAdmin to true.",
     "You cannot view photos. If the conversation shows the sender attached a photo, never describe or guess what is in it \u2014 say the admin will look at the photo.",
-    "Set needsAdmin to true \u2014 and in the reply say that the admin will follow up \u2014 whenever the sender asks for any action or change (cancelling, reassigning, refunds, payout changes, account or profile changes, complaints that need a decision), or when you cannot answer from the data, or when the sender is upset and needs a human. For a straightforward question you can answer from the data, set needsAdmin to false."
+    "Set needsAdmin to true \u2014 and in the reply say that the admin will follow up \u2014 whenever the sender asks for any action or change (cancelling, reassigning, refunds, payout changes, account or profile changes, complaints that need a decision), or when you cannot answer from the data or the fare table, or when the sender is upset and needs a human. For a straightforward question you can answer from the data, set needsAdmin to false."
   ].join("\n");
   const prompt = [
     "Real app data about the sender (the only facts you may use):",
