@@ -2533,7 +2533,6 @@ const aiReplySchema = import_space_sdk.z.object({
 });
 async function maybeAiReply(ctx, sb, conversation, contextText) {
   if (!await aiRepliesEnabled(ctx)) return;
-  if (conversation.admin_present) return;
   const history = await listAdminMessages(sb, conversation.id);
   const transcript = history.slice(-14).map((m) => {
     const who = m.sender === "assistant" ? "SG Delivery assistant (AI)" : m.sender === "admin" ? "Admin (human)" : conversation.participant_role === "customer" ? "Customer" : "Driver";
@@ -2582,7 +2581,6 @@ async function maybeAiReply(ctx, sb, conversation, contextText) {
 async function replyToPhotoMessage(ctx, sb, conversation) {
   await setConversationFlags(sb, conversation.id, { needsAdmin: true });
   if (!await aiRepliesEnabled(ctx)) return;
-  if (conversation.admin_present) return;
   await appendAdminMessage(
     sb,
     conversation.id,
@@ -2600,7 +2598,6 @@ async function handleProfileChangeChatRequest(ctx, sb, conversation, driver, mes
   await createProfileChangeRequest(ctx, sb, driver, messageText);
   await setConversationFlags(sb, conversation.id, { needsAdmin: true });
   if (!await aiRepliesEnabled(ctx)) return;
-  if (conversation.admin_present) return;
   await appendAdminMessage(sb, conversation.id, "ai", PROFILE_CHANGE_FIXED_REPLY);
 }
 const feedbackEntrySchema = import_space_sdk.z.object({
