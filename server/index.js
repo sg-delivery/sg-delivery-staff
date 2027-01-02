@@ -8,6 +8,7 @@
 // `handler(ctx, args)`; the dispatcher validates the request body and
 // returns { ok: true, ...data } or { ok: false, error }.
 const express = require("express");
+const { guard: securityGuard, securityHeaders, jsonErrorHandler } = require("./security-guard");
 const path = require("path");
 const fs = require("fs");
 const { Actions, autoCancelAdapter } = require("./actions");
@@ -17,6 +18,8 @@ const autoCancel = require("./auto-cancel");
 Actions.getAdminPromotions = require("./promotion").getAdminPromotions;
 // Platform-worker CPF admin action (DOB + irreversible opt-in), same pattern.
 Actions.adminSetDriverCpf = require("./cpf").adminSetDriverCpf;
+// AI Security Guard events for the AI Office (admin-only, masked).
+Actions.getAdminSecurityEvents = require("./security-admin").getAdminSecurityEvents;
 // Secure email password reset (2026-12-23): request/complete actions
 // for customer/driver/subagent/admin. The old direct-reset actions in
 // the bundle now refuse — reset needs the emailed single-use link.
@@ -32,7 +35,10 @@ app.set('trust proxy', 1);
 const PORT = process.env.PORT || 3000;
 
 // 20mb: driver/customer photos are sent as base64 in chat and proof photos.
+app.use(securityHeaders);
 app.use(express.json({ limit: "20mb" }));
+app.use(jsonErrorHandler(securityGuard));
+app.use(securityGuard.middleware);
 
 app.get("/api/health", (req, res) => res.json({ ok: true, service: "sg-delivery-staff" }));
 
@@ -48,6 +54,7 @@ app.post("/api/cronPhotoCleanup", cronPhotoCleanup);
 app.post("/api/:action", async (req, res) => {
   const def = Actions[req.params.action];
   if (!def) {
+    securityGuard.recordSuspicious(req.ip || "unknown", req.params.action, "Unknown action");
     return res.status(400).json({ ok: false, error: `Unknown action: ${req.params.action}` });
   }
   // The ctx the ported actions expect. invalidateQueries is a no-op here

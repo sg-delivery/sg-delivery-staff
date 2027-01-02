@@ -9,10 +9,10 @@
 // "needs-you" for Jayson to tap through and decide himself.
 
 export type AiDeskStatus = "needs-you" | "working" | "all-clear";
-export type AiDeskTarget = "inbox" | "orders" | "drivers" | "payments";
+export type AiDeskTarget = "inbox" | "orders" | "drivers" | "payments" | "security";
 
 export interface AiDesk {
-  key: "support" | "orders" | "drivers" | "payments";
+  key: "support" | "orders" | "drivers" | "payments" | "security";
   title: string;
   target: AiDeskTarget;
   status: AiDeskStatus;
@@ -111,6 +111,12 @@ export function waitingMinutes(o: AiOfficeOrder, now: number): number {
   return Math.max(0, Math.floor((now - Date.parse(o.createdAt)) / 60000));
 }
 
+export interface AiOfficeSecurity {
+  blockedCount?: number;
+  failedLoginsLastHour?: number;
+  suspiciousLastHour?: number;
+}
+
 export function buildAiOffice(input: {
   orders: AiOfficeOrder[];
   drivers: AiOfficeDriver[];
@@ -118,6 +124,7 @@ export function buildAiOffice(input: {
   stats?: AiOfficeStats | null;
   pendingProfileRequests?: number;
   aiRepliesEnabled?: boolean;
+  security?: AiOfficeSecurity | null;
   now?: number;
 }): AiOfficeSummary {
   const now = input.now ?? Date.now();
@@ -156,8 +163,21 @@ export function buildAiOffice(input: {
   const payoutCount = stats.payoutRequestCount ?? 0;
   const payoutCents = stats.payoutsPendingCents ?? 0;
   const profileRequests = input.pendingProfileRequests ?? 0;
+  const security = input.security ?? {};
+  const blockedCount = security.blockedCount ?? 0;
+  const failedLogins = security.failedLoginsLastHour ?? 0;
+  const suspicious = security.suspiciousLastHour ?? 0;
 
   const urgent: AiUrgentItem[] = [];
+  if (blockedCount > 0) {
+    urgent.push({
+      key: "security",
+      priority: 0,
+      title: `AI Security blocked ${blockedCount} ${plural(blockedCount, "IP", "IPs")}`,
+      detail: `${failedLogins} failed logins, ${suspicious} strange requests in the last hour — tap AI Security to see`,
+      target: "security",
+    });
+  }
   if (refundOrders.length > 0) {
     urgent.push({
       key: "refund",
@@ -308,6 +328,22 @@ export function buildAiOffice(input: {
             ? `${payoutCount} payout ${plural(payoutCount, "request", "requests")}, S$${(payoutCents / 100).toFixed(2)}. You approve.`
             : "No payout or refund waiting. All clear.",
       detail: `S$${(payoutCents / 100).toFixed(2)} payout pending`,
+    },
+    {
+      key: "security",
+      title: "AI Security",
+      target: "security",
+      status: blockedCount > 0 ? "needs-you" : failedLogins >= 3 || suspicious > 0 ? "working" : "all-clear",
+      count: blockedCount,
+      bubble:
+        blockedCount > 0
+          ? `Blocked ${blockedCount} bad ${plural(blockedCount, "IP", "IPs")}, boss. Tap to see.`
+          : failedLogins >= 3
+            ? `${failedLogins} failed logins last hour. Watching closely.`
+            : suspicious > 0
+              ? `${suspicious} strange ${plural(suspicious, "request", "requests")} stopped. Watching.`
+              : "Guarding the door. All clear.",
+      detail: `${failedLogins} failed logins · ${suspicious} strange requests (1h)`,
     },
   ];
 

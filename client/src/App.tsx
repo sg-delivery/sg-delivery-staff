@@ -13804,6 +13804,7 @@ const AI_DESK_LOOK: Record<string, { shirt: string; skin: string; hair: string }
   orders: { shirt: "#e6b93d", skin: "#c68863", hair: "#14100c" },
   drivers: { shirt: "#5b8def", skin: "#8a5a3b", hair: "#0d0d0d" },
   payments: { shirt: "#e0653a", skin: "#f7d7b5", hair: "#4a3220" },
+  security: { shirt: "#334155", skin: "#c68863", hair: "#0d0d0d" },
 };
 
 function AiDeskCharacter({ deskKey, status }: { deskKey: string; status: AiDeskStatus }) {
@@ -13838,6 +13839,12 @@ function AiDeskCharacter({ deskKey, status }: { deskKey: string; status: AiDeskS
       <circle className="ai-office-typing" cx="84" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
       <circle className="ai-office-typing ai-office-typing-2" cx="91" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
       <circle className="ai-office-typing ai-office-typing-3" cx="98" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
+      {deskKey === "security" && (
+        <g aria-hidden="true">
+          <path d="M28 52l10-4 10 4v9c0 7-4.5 11-10 13-5.5-2-10-6-10-13z" fill="#2563eb" stroke="#fff" strokeWidth="1.6" />
+          <path d="M33.5 61l3 3 5.5-6" fill="none" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </g>
+      )}
       {/* papers / phone on desk */}
       <rect x="18" y="68" width="16" height="8" rx="1.5" fill="var(--surface)" stroke="var(--border)" />
       <path d="M21 71h10M21 74h7" stroke="var(--dim)" strokeWidth="1.4" strokeLinecap="round" />
@@ -13845,21 +13852,36 @@ function AiDeskCharacter({ deskKey, status }: { deskKey: string; status: AiDeskS
   );
 }
 
-function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRequests, aiRepliesEnabled, onGoTab }: {
+function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRequests, aiRepliesEnabled, token, onGoTab }: {
   orders: AdminOrder[];
   drivers: AdminDriver[];
   conversations: { participantName: string; needsAdmin: boolean }[];
   stats: AdminOverview["stats"];
   pendingProfileRequests: number;
   aiRepliesEnabled: boolean;
+  token: string;
   onGoTab: (tab: AdminTab) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  const [showSecurity, setShowSecurity] = useState(false);
+  // AI Security Guard events from the Staff server (admin-only,
+  // masked). Other services guard themselves; their in-memory
+  // events are not shared, so this desk reports Staff only.
+  const securityQuery = useQuery({
+    queryKey: ["admin-security-events"],
+    queryFn: () => api.getAdminSecurityEvents({ token }),
+    refetchInterval: 30_000,
+  });
+  const security = securityQuery.data?.security ?? null;
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
   const office = buildAiOffice({
     orders, drivers, conversations, stats,
-    pendingProfileRequests, aiRepliesEnabled, now,
+    pendingProfileRequests, aiRepliesEnabled, security, now,
   });
+  const openTarget = (target: string) => {
+    if (target === "security") setShowSecurity((v) => !v);
+    else onGoTab(target as AdminTab);
+  };
   const statusMeta: Record<AiDeskStatus, { label: string; dot: string; pill: string }> = {
     "needs-you": { label: "Needs you", dot: "bg-red-600 ai-office-needs-you", pill: "bg-red-600 text-white" },
     working: { label: "Working", dot: "bg-[var(--green)]", pill: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
@@ -13891,14 +13913,14 @@ function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRe
       </div>
 
       {/* Desks */}
-      <div className="grid grid-cols-2 gap-3 p-4 xl:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 p-4 xl:grid-cols-5">
         {office.desks.map((desk) => {
           const meta = statusMeta[desk.status];
           return (
             <button
               key={desk.key}
               type="button"
-              onClick={() => onGoTab(desk.target)}
+              onClick={() => openTarget(desk.target)}
               aria-label={`${desk.title}: ${desk.bubble} Open ${desk.target}.`}
               className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-left"
             >
@@ -13928,6 +13950,44 @@ function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRe
         })}
       </div>
 
+      {/* AI Security event list (tap the AI Security desk) */}
+      {showSecurity && (
+        <div className="border-t border-[var(--border)] px-4 py-3" aria-label="AI Security events">
+          <p className="font-display text-sm font-extrabold text-[var(--text)]">🛡 AI Security — Staff server guard</p>
+          <p className="mt-0.5 text-xs text-[var(--dim)]">
+            {security?.note ?? "Loading security events…"}{" "}
+            Customer, driver and ride servers run the same guard; their counts are not shown here.
+          </p>
+          {security && security.blocked.length > 0 && (
+            <ul className="mt-2 space-y-1.5">
+              {security.blocked.map((b: any, i: number) => (
+                <li key={i} className="rounded-xl bg-red-50 px-3 py-2 text-xs font-semibold text-[var(--text)] dark:bg-red-950/40">
+                  Blocked {b.ip} until {new Date(b.until).toLocaleTimeString("en-SG", { timeZone: "Asia/Singapore", hour: "numeric", minute: "2-digit" })} — {b.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+          {security && security.events.length === 0 ? (
+            <p className="mt-2 text-sm text-[var(--dim)]">No failed logins or strange requests recorded since the server started. All clear.</p>
+          ) : security ? (
+            <ul className="mt-2 space-y-1.5">
+              {security.events.slice(0, 15).map((e: any, i: number) => (
+                <li key={i} className="flex flex-wrap gap-x-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-xs text-[var(--dim)]">
+                  <span className="font-bold text-[var(--text)]">
+                    {new Date(e.at).toLocaleString("en-SG", { timeZone: "Asia/Singapore", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                  </span>
+                  <span>{e.type === "blocked" ? "⛔ Blocked" : e.type === "suspicious" ? "⚠️ Strange request" : "🔑 Failed login"}</span>
+                  <span>{e.ip}</span>
+                  {e.account && <span>{e.account}</span>}
+                  {e.action && <span>{e.action}</span>}
+                  {e.detail && <span>· {e.detail}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      )}
+
       {/* Urgent list, most urgent first */}
       <div className="border-t border-[var(--border)] px-4 py-3">
         {office.allClear ? (
@@ -13944,7 +14004,7 @@ function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRe
                 <li key={item.key}>
                   <button
                     type="button"
-                    onClick={() => onGoTab(item.target)}
+                    onClick={() => openTarget(item.target)}
                     className="flex w-full items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-left"
                   >
                     <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-red-600" />
@@ -16786,6 +16846,7 @@ function AdminPage({
             stats={stats}
             pendingProfileRequests={pendingProfileCount}
             aiRepliesEnabled={inbox.data?.aiRepliesEnabled ?? true}
+            token={token}
             onGoTab={goTab}
           />
 
