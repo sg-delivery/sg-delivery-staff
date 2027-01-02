@@ -41,6 +41,7 @@ var autoCancel = require("./auto-cancel");
 var cpf = require("./cpf");
 var driverImport = require("./driver-import");
 var driverEdit = require("./driver-edit");
+var holding = require("./holding-reply");
 const VEHICLES = {
   ebike: { baseCents: 800, perKmCents: 40 },
   motorcycle: { baseCents: 800, perKmCents: 55 },
@@ -2561,7 +2562,7 @@ async function maybeAiReply(ctx, sb, conversation, contextText) {
     const result = await (0, import_inference.completeInference)(prompt, {
       system,
       schema: aiReplySchema,
-      timeout_secs: 60
+      timeout_secs: 12
     });
     const reply = result.reply.trim().slice(0, 2e3);
     if (!reply) throw new Error("empty reply");
@@ -2570,12 +2571,11 @@ async function maybeAiReply(ctx, sb, conversation, contextText) {
       await setConversationFlags(sb, conversation.id, { needsAdmin: true });
     }
   } catch {
-    await appendAdminMessage(
-      sb,
-      conversation.id,
-      "ai",
-      "Thanks for your message. I couldn't put an answer together just now, so I've flagged this conversation for the admin, who will follow up here."
-    );
+    // LLM failure/timeout/no key: ONE holding reply per burst (history
+    // already loaded above), flag for admin, invent nothing.
+    if (holding.shouldSendHoldingReply(history)) {
+      await appendAdminMessage(sb, conversation.id, "ai", holding.HOLDING_REPLY);
+    }
     await setConversationFlags(sb, conversation.id, { needsAdmin: true });
   }
 }
