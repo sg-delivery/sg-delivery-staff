@@ -1411,14 +1411,22 @@ function SupportMessageList({
   aiAsAdmin?: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  // Auto-refresh (the inbox polls every 5s) only pins the scroll to
+  // the newest message while already near the bottom — someone
+  // scrolled up reading old messages is never yanked down.
+  const nearBottomRef = useRef(true);
   useEffect(() => {
     const el = listRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight;
   }, [messages.length]);
 
   return (
     <div
       ref={listRef}
+      onScroll={() => {
+        const el = listRef.current;
+        if (el) nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 120;
+      }}
       className={
         fill
           ? "min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain"
@@ -15594,8 +15602,9 @@ function SubagentPermissionsEditor({
 // Admin inbox — every customer and driver "Message Admin" conversation,
 // including the SG Delivery assistant's automatic replies. The admin can
 // switch the automatic replies on or off, read any conversation, and
-// reply themselves: replying steps the admin into the conversation and
-// the assistant stays quiet there until the admin leaves it.
+// reply themselves. The assistant replies to all chats (Jayson
+// 2027-01-03 "reply all") — replying as admin does not pause it.
+// The open conversation and the inbox list auto-refresh every 5s.
 // Conversations the assistant flagged (an action was asked for, or it
 // could not answer) are marked "Needs admin".
 // ---------------------------------------------------------------------------
@@ -15674,7 +15683,7 @@ function AdminConversationView({
               )}
               {c.adminPresent && (
                 <span className="rounded-full bg-[var(--green)] px-2.5 py-1 text-xs font-bold text-white">
-                  You&rsquo;re in this chat · assistant paused
+                  You&rsquo;re in this chat · AI still replies
                 </span>
               )}
             </div>
@@ -15720,8 +15729,8 @@ function AdminConversationView({
             />
             <p className="mt-2 text-sm text-[var(--dim)]">
               {c.adminPresent
-                ? "You've stepped into this conversation, so the assistant is staying quiet here. Leave the conversation to let it answer new messages again."
-                : "Replying steps you into this conversation: the assistant will stay quiet here until you leave."}
+                ? "You've stepped into this conversation. The AI assistant still replies to new messages here too — you can reply as admin anytime."
+                : "The AI assistant replies to all chats here. Replying as admin does not pause it — you can reply too anytime."}
             </p>
             {c.adminPresent && (
               <button
@@ -15730,7 +15739,7 @@ function AdminConversationView({
                 disabled={leave.isPending}
                 className="mt-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2 font-display text-sm font-extrabold text-[var(--text)] disabled:opacity-60"
               >
-                {leave.isPending ? "Leaving…" : "Leave conversation — let the assistant reply again"}
+                {leave.isPending ? "Leaving…" : "Leave conversation"}
               </button>
             )}
             {busy && (
@@ -15771,7 +15780,9 @@ function AdminInboxSection({
   const inbox = useQuery({
     queryKey: ["admin-inbox"],
     queryFn: () => api.getAdminInbox({ token }),
-    refetchInterval: 10_000,
+    // Auto-refresh the list every 5s, same cadence as the open
+    // conversation (react-query pauses this while the tab is hidden).
+    refetchInterval: 5000,
   });
   const setAi = useMutation({
     mutationFn: async (enabled: boolean) => await api.setAiAdminReplies({ token, enabled }),
