@@ -4,6 +4,7 @@ import { SafeAreaTopScrim, fileToBase64 } from "./space-shims";
 import { FIELDS } from "./fields.generated";
 import { api, type ApiResponse } from "./api";
 import { parseImportFile, previewRows, TEMPLATE_CSV, type PreviewRow } from "./driverImport";
+import { buildAiOffice, suggestedDrafts, type AiDeskStatus } from "./aiOffice";
 import { RouteMap, type RoutePlace } from "./RouteMap";
 import { FleetMap, FleetMapPicker } from "./FleetMap";
 import vehicleMotorcycleImg from "./assets/vehicle-motorcycle.png";
@@ -13791,6 +13792,178 @@ function AdminOrdersSection({ token, orders, drivers, onRefresh, refreshing }: {
 }
 
 
+// AI Office (2027-01-02, Jayson: "Can make ai office so I can see in
+// the office"): the AI Admin Helper as a visual office on the Admin
+// Dashboard. Four AI staff desks — Support, Orders, Drivers, Payments
+// — each with a live status and speech bubble from the real overview
+// + inbox data (buildAiOffice in aiOffice.ts; rule-based, no LLM, no
+// invented numbers, no auto actions). Tapping a desk jumps to that
+// Admin tab; approve / payout / refund / reply stay Jayson's tap.
+const AI_DESK_LOOK: Record<string, { shirt: string; skin: string; hair: string }> = {
+  support: { shirt: "#2fbd8f", skin: "#f2c49b", hair: "#2b2118" },
+  orders: { shirt: "#e6b93d", skin: "#c68863", hair: "#14100c" },
+  drivers: { shirt: "#5b8def", skin: "#8a5a3b", hair: "#0d0d0d" },
+  payments: { shirt: "#e0653a", skin: "#f7d7b5", hair: "#4a3220" },
+};
+
+function AiDeskCharacter({ deskKey, status }: { deskKey: string; status: AiDeskStatus }) {
+  const look = AI_DESK_LOOK[deskKey] ?? AI_DESK_LOOK.support;
+  return (
+    <svg viewBox="0 0 120 92" className="mx-auto h-20 w-full max-w-[120px]" role="img"
+      aria-label={`${deskKey} AI staff at desk`}>
+      {/* chair back */}
+      <rect x="38" y="30" width="44" height="34" rx="8" fill="var(--surface-alt)" stroke="var(--border)" />
+      {/* body / shirt */}
+      <path d="M42 78c0-14 8-22 18-22s18 8 18 22z" fill={look.shirt} />
+      {/* head */}
+      <circle cx="60" cy="38" r="15" fill={look.skin} />
+      {/* hair */}
+      <path d="M45 36c0-9 7-15 15-15s15 6 15 15c-4-6-9-8-15-8s-11 2-15 8z" fill={look.hair} />
+      {/* headset */}
+      <path d="M45 38a15 15 0 0 1 30 0" fill="none" stroke="var(--dim)" strokeWidth="2.5" />
+      <rect x="42" y="36" width="6" height="10" rx="3" fill="var(--dim)" />
+      <path d="M45 46c2 5 7 8 12 8" fill="none" stroke="var(--dim)" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="58" cy="54" r="2.2" fill="var(--dim)" />
+      {/* blinking eyes + smile */}
+      <circle className="ai-office-eye" cx="54" cy="39" r="1.8" fill="#1a1a1a" />
+      <circle className="ai-office-eye" cx="66" cy="39" r="1.8" fill="#1a1a1a" />
+      <path d="M55 45c3 2.5 7 2.5 10 0" fill="none" stroke="#1a1a1a" strokeWidth="1.8" strokeLinecap="round" />
+      {/* desk */}
+      <rect x="14" y="76" width="92" height="6" rx="2" fill="var(--dim)" opacity="0.55" />
+      <rect x="20" y="82" width="5" height="9" fill="var(--dim)" opacity="0.55" />
+      <rect x="95" y="82" width="5" height="9" fill="var(--dim)" opacity="0.55" />
+      {/* monitor with typing dots */}
+      <rect x="76" y="52" width="30" height="21" rx="3" fill="var(--surface)" stroke="var(--border)" strokeWidth="1.5" />
+      <rect x="88" y="73" width="6" height="4" fill="var(--dim)" opacity="0.6" />
+      <circle className="ai-office-typing" cx="84" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
+      <circle className="ai-office-typing ai-office-typing-2" cx="91" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
+      <circle className="ai-office-typing ai-office-typing-3" cx="98" cy="62" r="2.4" fill={status === "needs-you" ? "#dc2626" : "var(--accent)"} />
+      {/* papers / phone on desk */}
+      <rect x="18" y="68" width="16" height="8" rx="1.5" fill="var(--surface)" stroke="var(--border)" />
+      <path d="M21 71h10M21 74h7" stroke="var(--dim)" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function AiOfficePanel({ orders, drivers, conversations, stats, pendingProfileRequests, aiRepliesEnabled, onGoTab }: {
+  orders: AdminOrder[];
+  drivers: AdminDriver[];
+  conversations: { participantName: string; needsAdmin: boolean }[];
+  stats: AdminOverview["stats"];
+  pendingProfileRequests: number;
+  aiRepliesEnabled: boolean;
+  onGoTab: (tab: AdminTab) => void;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const office = buildAiOffice({
+    orders, drivers, conversations, stats,
+    pendingProfileRequests, aiRepliesEnabled, now,
+  });
+  const statusMeta: Record<AiDeskStatus, { label: string; dot: string; pill: string }> = {
+    "needs-you": { label: "Needs you", dot: "bg-red-600 ai-office-needs-you", pill: "bg-red-600 text-white" },
+    working: { label: "Working", dot: "bg-[var(--green)]", pill: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" },
+    "all-clear": { label: "All clear", dot: "bg-neutral-400", pill: "bg-[var(--surface-alt)] text-[var(--dim)]" },
+  };
+  return (
+    <section aria-label="AI Office" className="mt-5 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+      {/* Office wall: sign, windows, clock — pure CSS/SVG, theme tokens */}
+      <div className="border-b border-[var(--border)] bg-[var(--surface-alt)] px-4 pt-4 pb-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <h3 className="font-display text-xl font-extrabold text-[var(--text)]">AI Office</h3>
+          <span className="rounded-full bg-[var(--accent)] px-2.5 py-0.5 text-xs font-extrabold text-[#071426]">
+            AI Admin Helper
+          </span>
+          <span className="ml-auto hidden items-end gap-1.5 sm:flex" aria-hidden="true">
+            {[0, 1, 2].map((i) => (
+              <span key={i} className="block h-9 w-12 rounded-t-lg border-2 border-[var(--border)] bg-[var(--surface)]">
+                <span className="mx-auto mt-1 block h-4 w-4 rounded-full bg-[var(--accent)] opacity-70" />
+              </span>
+            ))}
+          </span>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          Today: {office.today.ordersToday} orders · {office.today.completedToday} completed ·{" "}
+          {office.today.searching} waiting driver · {office.today.accepted + office.today.pickedUp} moving ·{" "}
+          revenue {sgd(office.today.revenueTodayCents)} · {office.today.driversOnline} drivers online.
+          AI watches and flags — approve, payout, refund and replies stay your tap.
+        </p>
+      </div>
+
+      {/* Desks */}
+      <div className="grid grid-cols-2 gap-3 p-4 xl:grid-cols-4">
+        {office.desks.map((desk) => {
+          const meta = statusMeta[desk.status];
+          return (
+            <button
+              key={desk.key}
+              type="button"
+              onClick={() => onGoTab(desk.target)}
+              aria-label={`${desk.title}: ${desk.bubble} Open ${desk.target}.`}
+              className="relative rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-left"
+            >
+              {/* speech bubble */}
+              <span className="relative block min-h-[3.4rem] rounded-xl bg-[var(--surface)] px-2.5 py-2 text-xs font-semibold text-[var(--text)] shadow-sm">
+                {desk.bubble}
+                <span aria-hidden="true" className="absolute -bottom-1.5 left-8 h-3 w-3 rotate-45 bg-[var(--surface)]" />
+              </span>
+              <AiDeskCharacter deskKey={desk.key} status={desk.status} />
+              <span className="mt-1 flex items-center gap-1.5">
+                <span aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dot}`} />
+                <span className="min-w-0 flex-1 truncate font-display text-sm font-extrabold text-[var(--text)]">
+                  {desk.title}
+                </span>
+                {desk.count > 0 && (
+                  <span className="shrink-0 rounded-full bg-red-600 px-2 py-0.5 text-xs font-extrabold text-white">
+                    {desk.count}
+                  </span>
+                )}
+              </span>
+              <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span className={`rounded-full px-2 py-0.5 text-xs font-extrabold ${meta.pill}`}>{meta.label}</span>
+                <span className="text-xs text-[var(--dim)]">{desk.detail}</span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Urgent list, most urgent first */}
+      <div className="border-t border-[var(--border)] px-4 py-3">
+        {office.allClear ? (
+          <p className="text-sm font-semibold text-[var(--text)]">
+            All clear, boss. Nothing needs you right now — AI staff are watching.
+          </p>
+        ) : (
+          <>
+            <p className="font-display text-sm font-extrabold text-[var(--text)]">
+              Needs you first ({office.urgent.length})
+            </p>
+            <ul className="mt-2 space-y-2">
+              {office.urgent.map((item) => (
+                <li key={item.key}>
+                  <button
+                    type="button"
+                    onClick={() => onGoTab(item.target)}
+                    className="flex w-full items-center gap-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-left"
+                  >
+                    <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full bg-red-600" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block font-display text-sm font-extrabold text-[var(--text)]">{item.title}</span>
+                      {item.detail && <span className="block truncate text-xs text-[var(--dim)]">{item.detail}</span>}
+                    </span>
+                    <span aria-hidden="true" className="shrink-0 font-display text-lg font-extrabold text-[var(--accent-dark)]">›</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
 // Admin Dashboard cockpit (26 Dec 2026): Foodpanda-style live
 // operations overview adapted to SG Delivery. Every figure comes
 // from the real admin overview orders/drivers already loaded —
@@ -15459,6 +15632,22 @@ function AdminConversationView({
             />
           </div>
           <div className="shrink-0">
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-[var(--dim)]">Suggested reply (tap, edit, you send):</span>
+              {suggestedDrafts({
+                role: c.participantRole,
+                lastMessage: [...(detail.data?.messages ?? [])].reverse().find((m) => m.sender !== "admin" && m.sender !== "ai")?.body ?? "",
+              }).map((d) => (
+                <button
+                  key={d.label}
+                  type="button"
+                  onClick={() => setDraft(d.text)}
+                  className="rounded-full border border-[var(--border)] bg-[var(--surface-alt)] px-3 py-1.5 text-xs font-extrabold text-[var(--text)]"
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
             <SupportChatForm
               draft={draft}
               onDraftChange={setDraft}
@@ -16589,6 +16778,16 @@ function AdminPage({
             {stats.ordersToday} order{stats.ordersToday === 1 ? "" : "s"} today • {stats.activeDrivers}{" "}
             driver{stats.activeDrivers === 1 ? "" : "s"} online • {completionLabel} completion
           </p>
+
+          <AiOfficePanel
+            orders={data.orders}
+            drivers={data.drivers}
+            conversations={inbox.data?.conversations ?? []}
+            stats={stats}
+            pendingProfileRequests={pendingProfileCount}
+            aiRepliesEnabled={inbox.data?.aiRepliesEnabled ?? true}
+            onGoTab={goTab}
+          />
 
           <AdminCockpit orders={data.orders} drivers={data.drivers}
             onOpenOrders={() => goTab("orders")} onOpenDrivers={() => goTab("drivers")}
